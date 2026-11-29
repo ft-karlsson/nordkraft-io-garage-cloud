@@ -157,6 +157,13 @@ mod tests {
     };
 
     #[test]
+    fn root_filesystem_reports_sizes() {
+        let (total, free) = fs_mb("/").expect("statvfs on /");
+        assert!(total > 0 && free <= total, "total={total} free={free}");
+        assert_eq!(fs_mb("/definitely/not/here"), None);
+    }
+
+    #[test]
     fn unknown_node_is_not_refused() {
         let need = Need {
             volume_mb: 10_000,
