@@ -209,7 +209,9 @@ impl ContainerManager {
         };
 
         match &config.rootfs_snapshotter {
-            Some(s) => info!("💽 Rootfs snapshotter: {s} (fixed-size writable layer per container)"),
+            Some(s) => {
+                info!("💽 Rootfs snapshotter: {s} (fixed-size writable layer per container)")
+            }
             None => info!("💽 Rootfs snapshotter: containerd default (no per-container limit)"),
         }
 
