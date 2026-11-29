@@ -1121,8 +1121,30 @@ pub async fn upgrade_container(
     // 3. Merge upgrade over stored config
     let merged = merge_upgrade(&stored_config, &upgrade_req);
 
+    dispatch_upgrade(
+        &container_name,
+        &merged,
+        &user,
+        app_state,
+        orchestrator,
+        pool,
+    )
+    .await
+}
+
+/// Stop → rm → run one container with `merged` as its config, on whichever
+/// node holds it, as `user`. Shared by the tenant upgrade and the admin
+/// redeploy; the caller has already checked ownership and merged the config.
+async fn dispatch_upgrade(
+    container_name: &str,
+    merged: &crate::models::ContainerConfig,
+    user: &AuthenticatedUser,
+    app_state: &rocket::State<AppState>,
+    orchestrator: &rocket::State<OrchestratorService>,
+    pool: &rocket::State<sqlx::PgPool>,
+) -> Json<serde_json::Value> {
     // 4. Get current container IP (to preserve across upgrade)
-    let container_ip = match get_container_ipv4(pool.inner(), &container_name, &user.0.id).await {
+    let container_ip = match get_container_ipv4(pool.inner(), container_name, &user.0.id).await {
         Ok(Some(ip)) => ip,
         Ok(None) => {
             return Json(serde_json::json!({
@@ -1137,7 +1159,7 @@ pub async fn upgrade_container(
     };
 
     // 5. Find which node runs this container
-    let node_id = match find_container_node(pool.inner(), &container_name).await {
+    let node_id = match find_container_node(pool.inner(), container_name).await {
         Ok(n) => n,
         Err(e) => {
             return Json(serde_json::json!({
@@ -1175,13 +1197,13 @@ pub async fn upgrade_container(
     if node_id == orchestrator.node_id {
         // ===== LOCAL UPGRADE =====
         upgrade_local(
-            &container_name,
-            &merged,
+            container_name,
+            merged,
             &container_ip,
             &container_subnet,
             &tenant_id,
             &node_id,
-            &user,
+            user,
             registry_auth,
             app_state,
             pool,
@@ -1191,7 +1213,7 @@ pub async fn upgrade_container(
         // ===== REMOTE UPGRADE via NATS =====
         if let Some(nats) = &orchestrator.nats_service {
             let msg = NatsMessage::ContainerUpgrade {
-                container_name: container_name.clone(),
+                container_name: container_name.to_string(),
                 owner_pubkey: user.0.wireguard_public_key.clone(),
                 tenant_id: tenant_id.clone(),
                 subnet: container_subnet.clone(),
@@ -1204,17 +1226,16 @@ pub async fn upgrade_container(
             match nats.send_to_node(&node_id, msg).await {
                 Ok(_) => {
                     // Update config in DB immediately (agent handles container)
-                    if let Err(e) = store_container_config(pool.inner(), &user.0.id, &merged).await
-                    {
+                    if let Err(e) = store_container_config(pool.inner(), &user.0.id, merged).await {
                         warn!("Failed to update stored config: {}", e);
                     }
 
                     // Image and resource allocation in the containers table
                     if let Err(e) = crate::storage::update_container_resources(
                         pool.inner(),
-                        &container_name,
+                        container_name,
                         &user.0.id,
-                        &merged,
+                        merged,
                         None,
                     )
                     .await
@@ -1222,7 +1243,7 @@ pub async fn upgrade_container(
                         warn!("Failed to update container row: {}", e);
                     }
 
-                    let old_rev = get_container_config_revision(pool.inner(), &container_name)
+                    let old_rev = get_container_config_revision(pool.inner(), container_name)
                         .await
                         .unwrap_or(0);
 
@@ -1459,4 +1480,133 @@ pub async fn get_usage(
         },
         "energy": crate::routes::energy::usage_block(pool.inner(), &user.0.id, &price_area.0).await,
     }))
+}
+
+// ============= ADMIN: REDEPLOY =============
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct AdminRedeployRequest {
+    pub container_name: String,
+    /// Defaults to true: report what would happen, change nothing.
+    #[serde(default = "default_true")]
+    pub dry_run: bool,
+}
+
+/// Redeploy one container with its stored config, whoever owns it: the same
+/// stop → rm → run a tenant's `upgrade` does, for node-wide moves such as the
+/// switch to the erofs snapshotter. A container deployed before config
+/// tracking gets a config rebuilt from its `containers` row (image, ports,
+/// cpu, memory; no volume, no env), which is then stored. Dry run by default.
+#[post("/admin/containers/redeploy", data = "<req>")]
+pub async fn admin_redeploy_container(
+    _admin: crate::AdminAuth,
+    req: Json<AdminRedeployRequest>,
+    app_state: &rocket::State<AppState>,
+    orchestrator: &rocket::State<OrchestratorService>,
+    pool: &rocket::State<sqlx::PgPool>,
+) -> Json<serde_json::Value> {
+    let row = match get_container_row(pool.inner(), &req.container_name).await {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return Json(serde_json::json!({
+                "error": format!("Container '{}' not found", req.container_name)
+            }))
+        }
+        Err(e) => return Json(serde_json::json!({ "error": format!("DB: {e}") })),
+    };
+    let user = match get_user_by_id(pool.inner(), &row.user_id).await {
+        Ok(Some(u)) => u,
+        Ok(None) => {
+            return Json(serde_json::json!({
+                "error": format!("Owner {} of '{}' has no users row", row.user_id, row.container_name)
+            }))
+        }
+        Err(e) => return Json(serde_json::json!({ "error": format!("DB: {e}") })),
+    };
+    let (config, config_source) =
+        match get_container_config(pool.inner(), &row.container_name, &row.user_id).await {
+            Ok(Some(c)) => (c, "stored"),
+            _ => (
+                config_from_row(&row),
+                "rebuilt from the containers row (deployed before config tracking)",
+            ),
+        };
+    let plan = serde_json::json!({
+        "container_name": row.container_name,
+        "node": row.node_id,
+        "status": row.status,
+        "ip": row.internal_ip,
+        "owner_slot": user.user_slot,
+        "owner_account_status": user.account_status,
+        "image": config.image,
+        "ports": config.ports.iter().map(|p| p.port).collect::<Vec<_>>(),
+        "persistence": config.enable_persistence,
+        "config_source": config_source,
+    });
+    if req.dry_run {
+        return Json(serde_json::json!({ "status": "dry_run", "plan": plan }));
+    }
+    info!(
+        "🛠️  Admin redeploy of {} (owner slot {:?}, config {})",
+        row.container_name, user.user_slot, config_source
+    );
+    let user = AuthenticatedUser(user);
+    let mut result = dispatch_upgrade(
+        &row.container_name,
+        &config,
+        &user,
+        app_state,
+        orchestrator,
+        pool,
+    )
+    .await
+    .into_inner();
+    if let Some(obj) = result.as_object_mut() {
+        obj.insert("plan".to_string(), plan);
+    }
+    Json(result)
+}
+
+/// A deploy config for a container that has none stored: what the `containers`
+/// row knows. Good enough for the simple containers that predate config
+/// tracking; anything with a volume or env has a stored config.
+fn config_from_row(row: &ContainerRow) -> crate::models::ContainerConfig {
+    let ports = row
+        .exposed_ports
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| {
+                    let port = p.get("port").and_then(|v| v.as_u64())?;
+                    Some(crate::models::PortSpec {
+                        port: u16::try_from(port).ok()?,
+                        protocol: p
+                            .get("protocol")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("tcp")
+                            .to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::models::ContainerConfig {
+        container_name: row.container_name.clone(),
+        image: row.image.clone(),
+        ports,
+        command: None,
+        env_vars: Default::default(),
+        cpu_limit: row.cpu_limit.unwrap_or(0.5) as f32,
+        memory_limit: format!("{}m", row.memory_limit_mb.unwrap_or(512)),
+        enable_persistence: false,
+        volume_path: None,
+        volume_size: "1g".to_string(),
+        enable_ipv6: false,
+        lifecycle: Default::default(),
+        labels: Default::default(),
+    }
 }

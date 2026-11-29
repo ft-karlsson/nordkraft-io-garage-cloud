@@ -1386,6 +1386,7 @@ async fn rocket() -> _ {
                     admin_purge_tenant,
                     admin_tenants_status,
                     admin_tenants_ruleset,
+                    routes::containers::admin_redeploy_container,
                     // usage
                     routes::containers::get_usage,
                     // Energy: watts and CO₂ per container

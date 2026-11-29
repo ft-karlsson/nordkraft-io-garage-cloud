@@ -242,6 +242,23 @@ containers without a volume followed the same morning with an upgrade body
 that only repeats the stored image (`{"image": "<stored>"}`), about 15 s
 each from the call to the service answering again.
 
+Containers of other tenants cannot be upgraded through the tenant API, so
+the controller has an admin redeploy for node-wide moves like this one. It
+runs the same stop → rm → run with the container's stored config, as its
+owner; a container deployed before config tracking gets a config rebuilt
+from its `containers` row (image, ports, cpu, memory; no volume, no env),
+which is then stored. Dry run by default; run it on the controller:
+
+```bash
+KEY=$(sudo grep ^ADMIN_API_KEY= /etc/nordkraft/controller.env | cut -d= -f2)
+curl -s -X POST http://127.0.0.1:8001/api/admin/containers/redeploy \
+  -H "X-Admin-API-Key: $KEY" -H 'Content-Type: application/json' \
+  -d '{"container_name":"app-…"}'                  # dry run: shows the plan
+curl -s -X POST http://127.0.0.1:8001/api/admin/containers/redeploy \
+  -H "X-Admin-API-Key: $KEY" -H 'Content-Type: application/json' \
+  -d '{"container_name":"app-…","dry_run":false}'  # does it
+```
+
 ### Checking
 
 ```bash
