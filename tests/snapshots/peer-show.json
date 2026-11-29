@@ -1,4 +1,6 @@
 {
+  "callable": false,
+  "callable_ports": null,
   "client": {
     "address": "172.20.99.3/32",
     "allowed_ips": [
