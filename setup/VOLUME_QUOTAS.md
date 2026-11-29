@@ -232,7 +232,12 @@ Alpine under Kata (`df /` 3.9 GB, a 5 GB write stopped at 4 GiB, host root
 disk back to its previous usage after removal), then with agent 0.3.57 and
 `ROOTFS_SNAPSHOTTER=erofs`: a `nordkraft deploy nginx:alpine` landed on the
 erofs snapshotter with a 3.9 GB root, and `nordkraft remove` freed the block
-file within a minute. The five production containers still run on overlayfs.
+file within a minute. The five containers with volumes were moved the same
+morning with the in-place upgrade (`PUT /api/containers/<name>/upgrade` with
+the stored `volume_size`, which resends the config): each came back on erofs
+with its volume quota intact and its public URL answering. Moving an image
+to erofs unpacks it again, so until the overlayfs copies are pruned the node
+holds both; the five moves cost about 6 GB on dellopt1's root disk.
 
 ### Checking
 
