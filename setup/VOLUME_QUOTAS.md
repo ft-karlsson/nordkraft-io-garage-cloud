@@ -216,8 +216,11 @@ layers once.
   4 GiB keeps 4 GiB of host disk until its next upgrade. Plan the root disk
   for `default_size` × containers in the worst case.
 - Each committed image layer keeps a leftover `rwlayer.img` from its
-  extraction, about 75 MB of real data for a 4 GiB file. containerd's garbage
-  collector removes the container's own block file right after `rm`.
+  extraction: the ext4 metadata of a 4 GiB file, 67 to 116 MB of real data
+  per layer (measured on dellopt1; the eight layers of `nginx:alpine` cost
+  about 600 MB). That is upstream behaviour in containerd 2.2.10, a cost per
+  image on the node, not per container. containerd's garbage collector
+  removes a container's own block file right after `rm`.
 - Layer conversion to EROFS happens once per image per node.
 
 ### Containers that predate this change
@@ -226,7 +229,10 @@ Running containers stay on overlayfs until their next upgrade; the agent's
 stop → rm → run moves them to erofs. Done on dellopt1 2026-11-29: containerd
 2.2.10 and nerdctl 2.4.2 installed, erofs enabled, verified with a throwaway
 Alpine under Kata (`df /` 3.9 GB, a 5 GB write stopped at 4 GiB, host root
-disk back to its previous usage after removal).
+disk back to its previous usage after removal), then with agent 0.3.57 and
+`ROOTFS_SNAPSHOTTER=erofs`: a `nordkraft deploy nginx:alpine` landed on the
+erofs snapshotter with a 3.9 GB root, and `nordkraft remove` freed the block
+file within a minute. The five production containers still run on overlayfs.
 
 ### Checking
 
