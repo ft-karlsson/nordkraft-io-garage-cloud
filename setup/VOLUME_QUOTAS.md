@@ -341,8 +341,13 @@ container, because the `/tmp` tmpfs mounts counted; it now means "has a bind
 mount".
 
 Housekeeping on a node that ran older agents: `nerdctl volume ls` lists the
-orphans, `nerdctl volume prune -f` removes every volume no container
-references.
+orphans; check they are unreferenced by inspecting every container's mounts
+(`nerdctl inspect <c> --format '{{json .Mounts}}'`, no entry of Type
+`volume`), then `nerdctl volume prune -a -f`. Plain `prune -f` keeps volumes
+that carry no anonymous label, and the ones nerdctl 2.0.3 created have none,
+so it removes nothing. Done on dellopt1 2026-11-29: 26 volumes, 470 MB, the
+newest file from April 2026, none referenced; nothing left in the namespace
+afterwards and the 13 containers untouched.
 
 Verified 2026-11-29 on the dev node (OrbStack VM, nerdctl 2.4.2): the smoke
 test's step 4c turns persistence on for a running nginx through the API,
