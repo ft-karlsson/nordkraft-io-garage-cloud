@@ -237,7 +237,10 @@ morning with the in-place upgrade (`PUT /api/containers/<name>/upgrade` with
 the stored `volume_size`, which resends the config): each came back on erofs
 with its volume quota intact and its public URL answering. Moving an image
 to erofs unpacks it again, so until the overlayfs copies are pruned the node
-holds both; the five moves cost about 6 GB on dellopt1's root disk.
+holds both; the five moves cost about 6 GB on dellopt1's root disk. The five
+containers without a volume followed the same morning with an upgrade body
+that only repeats the stored image (`{"image": "<stored>"}`), about 15 s
+each from the call to the service answering again.
 
 ### Checking
 
