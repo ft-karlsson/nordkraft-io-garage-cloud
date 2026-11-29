@@ -271,7 +271,10 @@ pub(crate) fn spec_env_from_vars(vars: &[String]) -> HashMap<String, String> {
                 && !e.starts_with("PATH=")
                 && !e.starts_with("HOSTNAME=")
         })
-        .filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+        .filter_map(|e| {
+            e.split_once('=')
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+        })
         .collect()
 }
 
