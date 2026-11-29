@@ -1383,7 +1383,9 @@ pub async fn check_plan_quota(
     let new_total_memory = usage.total_memory_mb + req_memory_mb;
     let new_total_disk = usage.total_disk_mb + req_disk_mb;
 
-    if new_total_cpu > plan.max_vcpus {
+    // Each axis is checked only when something is asked for on it: an
+    // upgrade that adds disk alone must not fail on memory already in use.
+    if requested_cpu > 0.0 && new_total_cpu > plan.max_vcpus {
         return Ok(QuotaCheckResult {
             allowed: false,
             reason: Some(format!(
@@ -1395,7 +1397,7 @@ pub async fn check_plan_quota(
         });
     }
 
-    if new_total_memory > plan.max_memory_mb {
+    if req_memory_mb > 0 && new_total_memory > plan.max_memory_mb {
         return Ok(QuotaCheckResult {
             allowed: false,
             reason: Some(format!(
@@ -1407,7 +1409,7 @@ pub async fn check_plan_quota(
         });
     }
 
-    if new_total_disk > plan.max_storage_mb {
+    if req_disk_mb > 0 && new_total_disk > plan.max_storage_mb {
         return Ok(QuotaCheckResult {
             allowed: false,
             reason: Some(format!(
@@ -1580,7 +1582,11 @@ pub fn merge_upgrade(base: &ContainerConfig, upgrade: &UpgradeRequest) -> Contai
             .memory_limit
             .clone()
             .unwrap_or_else(|| base.memory_limit.clone()),
-        enable_persistence: base.enable_persistence, // never changes on upgrade
+        // Off → on is an upgrade like any other (the node carries the data
+        // over); on → off is refused by the route, since the volume holds data.
+        enable_persistence: upgrade
+            .enable_persistence
+            .unwrap_or(base.enable_persistence),
         volume_path: if upgrade.volume_path.is_some() {
             upgrade.volume_path.clone()
         } else {

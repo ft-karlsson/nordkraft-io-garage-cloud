@@ -34,7 +34,7 @@
   "memory_limit": 536870912,
   "name": "<var>",
   "node_id": "<var>",
-  "persistence_enabled": true,
+  "persistence_enabled": false,
   "ports": [
     {
       "access_url": "<var>",

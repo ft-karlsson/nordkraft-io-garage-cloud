@@ -308,10 +308,47 @@ Live since 2026-11-29 (v0.3.58): dellopt1 reports about 100 GB volumes disk
 with 96 GB free and a 98 GB root disk with 43 GB free; a deploy right after
 the controller restart was placed with the numbers in hand, no warning.
 
-## Out of scope
+## Image volumes, and persistence turned on later
 
-Image volumes. An image's `VOLUME` directive makes nerdctl create an
-anonymous volume for that path when the deploy does not bind-mount it, and
-that volume lives outside both quotas, on the node's root disk. That, and the
-upgrade that does not yet turn persistence on for a running container, are
-the next change.
+An image's `VOLUME` directive made nerdctl create an anonymous volume for
+that path whenever the deploy did not bind-mount it: a directory under
+`/var/lib/nerdctl/<ns>/volumes/default/<id>/_data` on the node's root disk,
+outside both the volume quota and the rootfs cap. `rm -f` without `-v` left
+it behind on every upgrade and removal; dellopt1 had 26 orphaned ones on
+2026-11-29, none referenced by a container.
+
+Since v0.3.59 the agent pulls the image before the run (`run` would have
+done it itself), reads `Config.Volumes`, and gives every declared path that
+no mount covers a tmpfs sized by the container's memory limit
+(`--tmpfs <path>:rw,nosuid,size=<memory>`). tmpfs pages are charged to the
+container's memory cgroup, so the container can never hold more than its own
+limit, and the contents go with each start, like `/tmp`. The managed volume
+(a bind mount) covers its own path; `/tmp` and `/var/tmp` keep their tmpfs.
+Every `rm` now carries `-v`, which removes anonymous volumes only — named
+volumes and bind mounts are untouched, and the platform uses neither.
+
+`PUT /containers/<name>/upgrade` takes `enable_persistence`. Off → on: the
+route defaults `volume_path` to `/data`, checks the plan quota and the node
+(`room_for_growth`) for the extra volume space, and the agent — before `rm`
+— copies an anonymous volume at that path, if the old container has one,
+into the new managed volume with `cp -a`, so owners and modes follow. On →
+off is refused: the volume holds the tenant's data. The CLI diff compares
+`storage.*` too, so a changed `volume_size` alone is an upgrade; it used to
+say "already up to date".
+
+The agent's inspect reported `persistence_enabled: true` for every
+container, because the `/tmp` tmpfs mounts counted; it now means "has a bind
+mount".
+
+Housekeeping on a node that ran older agents: `nerdctl volume ls` lists the
+orphans, `nerdctl volume prune -f` removes every volume no container
+references.
+
+Verified 2026-11-29 on the dev node (OrbStack VM, nerdctl 2.4.2): the smoke
+test's step 4c turns persistence on for a running nginx through the API,
+sees the bind mount and the 256 MB size in inspect, has the data survive a
+second upgrade, gets the off-switch refused, and finds `registry:3`'s
+`/var/lib/registry` as a tmpfs with no anonymous volume. By hand: a
+container recreated with `-v /data` (an anonymous volume holding one file)
+upgraded to persistence came back with the file on the managed volume and
+`nerdctl volume ls` empty.

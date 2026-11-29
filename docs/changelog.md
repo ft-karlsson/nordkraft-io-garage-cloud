@@ -4,6 +4,26 @@
 
 ---
 
+## November 2026 — v0.3.59
+
+**Persistence kan slås til bagefter**
+
+En container deployet uden `--persistence` kan nu få en volume med `storage.persistence` i
+specen og `nordkraft upgrade`; før blev feltet ignoreret, og containeren kom tilbage uden
+volume. Lå der allerede data på stien, fordi billedet selv havde erklæret den som `VOLUME`,
+følger de med over. `nordkraft diff` viser nu også ændringer i `storage.*`, så en større
+`volume_size` alene er nok til en `upgrade`. Persistence kan ikke slås fra med `upgrade` –
+volumen rummer containerens data. Se
+[storage-guiden](guides/storage.md#slå-persistence-til-senere).
+
+Stier, et billede erklærer som `VOLUME`, fik indtil nu en anonym volume fra runtimen på nodens
+disk, uden for både volume-grænsen og containerens eget filsystem, og hver `upgrade` efterlod
+en. Nu er de et tmpfs inden for containerens hukommelsesgrænse, medmindre `--volume-path`
+peger på dem. `nordkraft container inspect` meldte desuden persistence for alle containere;
+nu kun for dem med en volume.
+
+---
+
 ## November 2026 — v0.3.58
 
 **En node loves ikke mere disk, end den har**

@@ -220,6 +220,12 @@ pub struct UpgradeRequest {
     pub cpu_limit: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_limit: Option<String>,
+    /// Turn persistence on for a container deployed without it. The node
+    /// gives it a volume at `volume_path` and carries over what the image
+    /// kept there in an anonymous volume. Off is refused: the volume holds
+    /// the tenant's data, and an upgrade must not drop it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable_persistence: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

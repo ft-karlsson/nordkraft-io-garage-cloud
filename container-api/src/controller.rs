@@ -990,13 +990,30 @@ fn make_container_upgrade_handler(
                 warn!("Stop failed (may already be stopped): {}", e);
             }
 
-            // Step 2: Remove container shell WITHOUT volume cleanup.
-            // We call nerdctl rm directly — NOT remove_container() which deletes volumes.
+            // Step 2: Remove the container shell. The managed volume stays on
+            // disk; an anonymous volume the image made is carried over or removed.
             info!("🗑️  Upgrade: removing container shell {}", container_name);
-            let _ = tokio::process::Command::new("nerdctl")
-                .args(["rm", "-f", &container_name])
-                .output()
-                .await;
+            if let Err(e) = cm
+                .retire_for_upgrade(&container_name, user_slot, &config)
+                .await
+            {
+                error!(
+                    "❌ Upgrade FAILED for {}: {}. Container is stopped.",
+                    container_name, e
+                );
+                let msg = NatsMessage::ContainerUpgradeResult {
+                    container_name,
+                    node_id: node,
+                    success: false,
+                    container_ip: None,
+                    error: Some(e.to_string()),
+                    timestamp: Utc::now(),
+                };
+                let _ = nats
+                    .publish_message(NatsSubjects::CONTAINER_UPGRADE_RESULT.to_string(), &msg)
+                    .await;
+                return;
+            }
 
             // Step 3: Redeploy with same name + same IP + updated config
             info!(

@@ -388,6 +388,7 @@ pub(crate) fn upgrade_request(spec: &DeploymentSpec) -> CoreResult<CliUpgradeReq
         },
         cpu_limit: Some(spec.resources.cpu),
         memory_limit: Some(spec.resources.memory.clone()),
+        enable_persistence: Some(spec.storage.persistence),
         volume_path: spec.storage.volume_path.clone(),
         volume_size: Some(spec.storage.volume_size.clone()),
         lifecycle: Some(spec.lifecycle.clone()),
