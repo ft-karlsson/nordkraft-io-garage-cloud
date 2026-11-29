@@ -250,7 +250,20 @@ pub struct NodeMetrics {
     pub cpu_usage: f64,
     pub memory_usage: f64,
     pub container_count: u32,
+    /// Percent used of the filesystem holding the volumes.
     pub disk_usage: f64,
+    /// Filesystem holding the volumes (/var/lib/nordkraft), in MB. Optional so
+    /// that agents and controllers of different versions keep understanding
+    /// each other; see services/node_capacity.rs.
+    #[serde(default)]
+    pub disk_total_mb: Option<u64>,
+    #[serde(default)]
+    pub disk_free_mb: Option<u64>,
+    /// Filesystem holding container root filesystems (/var/lib/containerd), in MB.
+    #[serde(default)]
+    pub rootfs_total_mb: Option<u64>,
+    #[serde(default)]
+    pub rootfs_free_mb: Option<u64>,
 }
 
 /// Rich container data from `nerdctl inspect` on the agent
@@ -1188,12 +1201,9 @@ impl NatsService {
             loop {
                 interval.tick().await;
 
-                let metrics = Some(NodeMetrics {
-                    cpu_usage: 0.0,
-                    memory_usage: 0.0,
-                    container_count: 0,
-                    disk_usage: 0.0,
-                });
+                // Disk capacity of the volumes and rootfs filesystems: the
+                // controller places containers by it.
+                let metrics = Some(crate::services::node_capacity::collect());
 
                 if let Err(e) = nats_service
                     .send_heartbeat("online".to_string(), metrics)

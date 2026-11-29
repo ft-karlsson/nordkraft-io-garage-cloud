@@ -4,6 +4,18 @@
 
 ---
 
+## November 2026 — v0.3.58
+
+**En node loves ikke mere disk, end den har**
+
+Noderne melder nu deres diskplads til controlleren, og en deploy lander kun på en node med
+plads til den: summen af volumenstørrelser på noden plus den nye volume skal holde sig inden
+for disken, og der skal være plads til containerens eget filsystem. Er der ingen node med
+plads, afvises deployet med en linje per node om hvorfor, i stedet for at fejle senere på
+noden. Det samme tjek gælder, når en volume gøres større med `nordkraft upgrade`.
+
+---
+
 ## November 2026 — v0.3.57
 
 **Containerens eget filsystem har også en grænse**

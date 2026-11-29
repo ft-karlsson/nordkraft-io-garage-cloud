@@ -31,6 +31,8 @@ pub struct OrchestratorService {
     pub mode: OperationMode,
     pub node_id: String,
     pub nodes: Arc<RwLock<HashMap<String, NodeInfo>>>,
+    /// Latest disk report per node, from heartbeats (controller only).
+    pub capacity: Arc<RwLock<HashMap<String, crate::services::node_capacity::NodeCapacity>>>,
     pub nats_service: Option<Arc<NatsService>>,
     container_manager: Arc<ContainerManager>,
     config: AppConfig,
@@ -46,6 +48,7 @@ impl OrchestratorService {
             mode: config.mode.clone(),
             node_id: config.node_id.clone(),
             nodes: Arc::new(RwLock::new(HashMap::new())),
+            capacity: Arc::new(RwLock::new(HashMap::new())),
             nats_service,
             container_manager,
             config: config.clone(),
@@ -87,12 +90,34 @@ impl OrchestratorService {
         node_id: &str,
         status: String,
         timestamp: chrono::DateTime<Utc>,
+        metrics: Option<crate::services::nats_service::NodeMetrics>,
     ) {
-        let mut nodes = self.nodes.write().await;
-        if let Some(node) = nodes.get_mut(node_id) {
-            node.status = status;
-            node.last_heartbeat = timestamp;
+        {
+            let mut nodes = self.nodes.write().await;
+            if let Some(node) = nodes.get_mut(node_id) {
+                node.status = status;
+                node.last_heartbeat = timestamp;
+            }
         }
+        if let Some(m) = metrics {
+            let cap = crate::services::node_capacity::NodeCapacity::from_metrics(&m, timestamp);
+            self.capacity.write().await.insert(node_id.to_string(), cap);
+        }
+    }
+
+    /// The latest disk report of a node, if it has sent one since this
+    /// controller started.
+    pub async fn node_capacity(
+        &self,
+        node_id: &str,
+    ) -> Option<crate::services::node_capacity::NodeCapacity> {
+        self.capacity.read().await.get(node_id).cloned()
+    }
+
+    pub async fn capacities(
+        &self,
+    ) -> HashMap<String, crate::services::node_capacity::NodeCapacity> {
+        self.capacity.read().await.clone()
     }
 
     pub async fn update_cluster_state(&self, cluster_nodes: Vec<NodeInfo>) {
@@ -506,11 +531,11 @@ fn make_heartbeat_handler(
        + Send
        + Sync
        + 'static {
-    move |node_id, status, timestamp, _metrics| {
+    move |node_id, status, timestamp, metrics| {
         let orchestrator = orchestrator.clone();
         tokio::spawn(async move {
             orchestrator
-                .update_node_heartbeat(&node_id, status, timestamp)
+                .update_node_heartbeat(&node_id, status, timestamp, metrics)
                 .await;
         });
     }
@@ -523,7 +548,7 @@ fn make_node_status_handler(
         let orchestrator = orchestrator.clone();
         tokio::spawn(async move {
             orchestrator
-                .update_node_heartbeat(&node_id, status, timestamp)
+                .update_node_heartbeat(&node_id, status, timestamp, None)
                 .await;
         });
     }

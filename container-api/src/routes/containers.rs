@@ -77,21 +77,32 @@ pub async fn deploy_container(
         }
     }
 
-    // Find best node
-    let target_node = match select_garage_hardware_node(
+    // Find a node with room on its disks for this container
+    let need = crate::services::node_capacity::Need {
+        volume_mb: if deploy_req.enable_persistence.unwrap_or(false) {
+            deploy_req
+                .volume_size
+                .as_deref()
+                .and_then(crate::services::volume_quota::parse_size_mb)
+                .unwrap_or(crate::services::volume_quota::DEFAULT_SIZE_MB)
+        } else {
+            0
+        },
+        rootfs_mb: app_state.config.node_rootfs_size_mb,
+    };
+    let target_node = match crate::services::placement::pick_node(
         pool.inner(),
+        orchestrator,
+        &app_state.config,
         &target_garage,
         &deploy_req.hardware_preference,
         &deploy_req.architecture,
+        &need,
     )
     .await
     {
         Ok(node) => node,
-        Err(e) => {
-            return Json(serde_json::json!({
-                "error": format!("Failed to select node: {}", e)
-            }));
-        }
+        Err(e) => return Json(serde_json::json!({ "error": e })),
     };
 
     let container_name = format!("app-{}", uuid::Uuid::new_v4());
@@ -1120,6 +1131,28 @@ pub async fn upgrade_container(
 
     // 3. Merge upgrade over stored config
     let merged = merge_upgrade(&stored_config, &upgrade_req);
+
+    // A volume that grows needs the room on the node it lives on.
+    if merged.enable_persistence {
+        let before =
+            crate::services::volume_quota::parse_size_mb(&stored_config.volume_size).unwrap_or(0);
+        let after = crate::services::volume_quota::parse_size_mb(&merged.volume_size).unwrap_or(0);
+        if after > before {
+            if let Ok(node_id) = find_container_node(pool.inner(), &container_name).await {
+                if let Err(e) = crate::services::placement::room_for_growth(
+                    pool.inner(),
+                    orchestrator,
+                    &app_state.config,
+                    &node_id,
+                    after - before,
+                )
+                .await
+                {
+                    return Json(serde_json::json!({ "error": e }));
+                }
+            }
+        }
+    }
 
     dispatch_upgrade(
         &container_name,

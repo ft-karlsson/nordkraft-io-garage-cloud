@@ -70,6 +70,13 @@ pub struct AppConfig {
     /// fixed-size writable layer, sized by `default_size` in containerd's
     /// erofs section. See setup/VOLUME_QUOTAS.md, "Rootfs".
     pub rootfs_snapshotter: Option<String>,
+    /// Controller: percent of each node disk that is never handed out when
+    /// placing containers (volumes filesystem by allocation, rootfs by free
+    /// space). See services/node_capacity.rs.
+    pub node_disk_reserve_percent: u64,
+    /// Controller: what one container's own filesystem may grow to on a node,
+    /// in MB. Must match the nodes' erofs `default_size` (4GiB).
+    pub node_rootfs_size_mb: u64,
 
     // Container networking: "macvlan" (production, containers get LAN IPs)
     // or "bridge" (dev/local, containers behind nerdctl's default bridge with
@@ -324,6 +331,14 @@ pub fn init_config() -> AppConfig {
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty()),
+        node_disk_reserve_percent: env::var("NODE_DISK_RESERVE_PERCENT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(10),
+        node_rootfs_size_mb: env::var("NODE_ROOTFS_SIZE_MB")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4096),
 
         // Networking — macvlan unless told otherwise
         network_mode: env::var("NETWORK_MODE")

@@ -8,7 +8,9 @@ pub async fn list_nodes(
     orchestrator: &rocket::State<OrchestratorService>,
 ) -> Json<serde_json::Value> {
     let nodes = orchestrator.get_nodes().await;
-    Json(serde_json::json!({"nodes": nodes}))
+    // Latest disk report per node (volumes and rootfs filesystems, MB).
+    let capacity = orchestrator.capacities().await;
+    Json(serde_json::json!({"nodes": nodes, "capacity": capacity}))
 }
 
 #[post("/nodes/register", data = "<node_info>")]

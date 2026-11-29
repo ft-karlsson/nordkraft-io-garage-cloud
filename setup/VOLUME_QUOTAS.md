@@ -269,8 +269,45 @@ A node that runs gVisor instead of Kata does not need any of this: runsc has
 its own cap, `--overlay2=root:self,size=4g` in the shim's `runsc_config`,
 which limits every sandbox's writable layer the same way.
 
+## Placement
+
+Quotas cap each volume and each rootfs; placement makes sure a node is never
+promised more than its disks hold.
+
+Every heartbeat from an agent carries the two filesystems that matter, total
+and available in MB: the one holding the volumes (`/var/lib/nordkraft`) and
+the one holding the containers' own filesystems (`/var/lib/containerd`). The
+controller keeps the latest report per node in memory
+(`services/node_capacity.rs`); `GET /api/nodes` shows it under `capacity`.
+
+Before a deploy the controller walks the garage's active nodes, least loaded
+first, and takes the first one with room (`services/placement.rs`):
+
+- **Volumes** count by allocation, not by use: the sum of `volume_size_mb`
+  of the containers on the node plus the new volume must stay within the
+  usable part of the disk (total minus the reserve). The quota makes the
+  allocation the real commitment. The disk must also actually have the
+  requested amount free, in case something outside the quotas has filled it.
+- **Rootfs**: the root disk must have the per-container cap
+  (`NODE_ROOTFS_SIZE_MB`, 4096, the nodes' erofs `default_size`) plus the
+  reserve free.
+- The reserve is `NODE_DISK_RESERVE_PERCENT` of each disk, 10 by default.
+
+When no node fits, the deploy is refused with one line per node saying why,
+e.g. `dellopt1: volumes: 92160 MB already allocated + 10240 MB requested >
+92160 MB usable of 102400 MB`. Growing a volume with `upgrade` goes through
+the same volume check on the node that holds it.
+
+A node that has sent no heartbeat since the controller started (or an older
+agent that reports no disks) is placed on blind, with a warning in the
+controller log: capacity data must never stop deploys by its absence.
+Containers of the dev node (controller and agent in one process, no
+heartbeat) are placed blind too.
+
 ## Out of scope
 
-Placement. Quotas cap each volume and each rootfs, but the scheduler does
-not yet check a node's free disk against what the containers it holds may
-use. That is a separate change on the controller.
+Image volumes. An image's `VOLUME` directive makes nerdctl create an
+anonymous volume for that path when the deploy does not bind-mount it, and
+that volume lives outside both quotas, on the node's root disk. That, and the
+upgrade that does not yet turn persistence on for a running container, are
+the next change.
