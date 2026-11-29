@@ -247,17 +247,22 @@ the controller has an admin redeploy for node-wide moves like this one. It
 runs the same stop → rm → run with the container's stored config, as its
 owner; a container deployed before config tracking gets a config rebuilt
 from its `containers` row (image, ports, cpu, memory; no volume, no env),
-which is then stored. Dry run by default; run it on the controller:
+which is then stored. Dry run by default; run it on the controller (the
+API listens on the VPN address, not on localhost):
 
 ```bash
 KEY=$(sudo grep ^ADMIN_API_KEY= /etc/nordkraft/controller.env | cut -d= -f2)
-curl -s -X POST http://127.0.0.1:8001/api/admin/containers/redeploy \
+curl -s -X POST http://172.20.0.254:8001/api/admin/containers/redeploy \
   -H "X-Admin-API-Key: $KEY" -H 'Content-Type: application/json' \
   -d '{"container_name":"app-…"}'                  # dry run: shows the plan
-curl -s -X POST http://127.0.0.1:8001/api/admin/containers/redeploy \
+curl -s -X POST http://172.20.0.254:8001/api/admin/containers/redeploy \
   -H "X-Admin-API-Key: $KEY" -H 'Content-Type: application/json' \
   -d '{"container_name":"app-…","dry_run":false}'  # does it
 ```
+
+Used on dellopt1 2026-11-29 for the three test containers of other tenants
+that were still on overlayfs: two of them had no stored config and got the
+rebuilt one. All 13 containers on the node run on erofs since.
 
 ### Checking
 
