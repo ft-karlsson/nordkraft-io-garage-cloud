@@ -4,7 +4,15 @@
   "container_ip": "<var>",
   "cpu_limit": 0.5,
   "created_at": "<var>",
-  "env_vars": [],
+  "env_vars": [
+    "ACME_VERSION",
+    "DYNPKG_RELEASE",
+    "NGINX_VERSION",
+    "NJS_RELEASE",
+    "NJS_VERSION",
+    "PATH",
+    "PKG_RELEASE"
+  ],
   "exit_code": 0,
   "finished_at": "<var>",
   "hostname": "<var>",

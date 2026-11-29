@@ -15,6 +15,9 @@ container alene. Volumen er uændret og stadig det rette sted til data, der skal
 `nordkraft upgrade`. Eksisterende containere får grænsen ved næste `upgrade`. Se
 [storage-guiden](guides/storage.md#containerens-eget-filsystem).
 
+`nordkraft container inspect` viser nu containerens miljøvariabler, også dem billedet selv
+sætter; tidligere var listen tom på grund af en begrænsning i den gamle nerdctl.
+
 ---
 
 ## November 2026 — v0.3.56
