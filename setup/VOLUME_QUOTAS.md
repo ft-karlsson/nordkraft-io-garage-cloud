@@ -304,6 +304,10 @@ controller log: capacity data must never stop deploys by its absence.
 Containers of the dev node (controller and agent in one process, no
 heartbeat) are placed blind too.
 
+Live since 2026-11-29 (v0.3.58): dellopt1 reports about 100 GB volumes disk
+with 96 GB free and a 98 GB root disk with 43 GB free; a deploy right after
+the controller restart was placed with the numbers in hand, no warning.
+
 ## Out of scope
 
 Image volumes. An image's `VOLUME` directive makes nerdctl create an
