@@ -138,8 +138,118 @@ xfs_io -r -c lsproj /var/lib/nordkraft/users/<slot>/volumes/<container>/data
 nordkraft shell <container> -- df -h /data
 ```
 
+## Rootfs: writes outside the volume
+
+The project quota covers the volume only. Everything a container writes
+elsewhere (`/tmp`, `/var/log`, a path the app was not told to put on the
+volume) goes to the container's own writable layer. With containerd's default
+overlayfs snapshotter that layer is a plain directory under
+`/var/lib/containerd` on the node's root disk, shared by every container and
+without a limit. A container without persistence has only this space, so one
+runaway log could fill the node's root disk.
+
+The node caps it with containerd's **EROFS snapshotter in block mode**: the
+writable layer of every container is a sparse block file of a fixed size
+(`rwlayer.img`, ext4 inside), created by containerd's mount manager when the
+container starts. The kernel enforces the size, `df /` inside the container
+shows it, and a write past it fails with `ENOSPC` in that container alone.
+Under Kata the image layers and the writable block are passed to the guest as
+block devices and the overlay is built inside the VM; the volume still comes
+in over virtio-fs. The limit is one value per node (`default_size`), not per
+container: rootfs is ephemeral and tenants pay for volumes, so one platform
+default is enough. A per-container size (`containerd.io/snapshot/max-size`)
+is an open containerd pull request and not used here.
+
+I chose this over a project quota on the overlay upper directory because it
+is containerd's own mechanism and needs no agent code beyond one flag;
+Docker's `--storage-opt size` does the same thing with XFS quotas under the
+hood, but containerd's overlayfs snapshotter has no such option and the
+request for one was closed.
+
+### Requirements
+
+| component | needed | why |
+|---|---|---|
+| containerd | 2.2.3 or newer (2.2.10 installed) | the mount manager has to create the block file during layer extraction; 2.2.1 fails with `could not open backing file … rwlayer.img` |
+| nerdctl | 2.2.0 or newer (2.4.2 installed) | mount-manager support in the client |
+| kernel | erofs module loaded (`modprobe erofs`, `/etc/modules-load.d/erofs.conf`) | containerd skips the snapshotter without it |
+| erofs-utils | 1.7 or newer | `mkfs.erofs` for layer conversion |
+| e2fsprogs | present on Ubuntu | `mkfs.ext4` for the writable block |
+
+Ubuntu 24.04 ships containerd 2.2.1 and will not move, so the installer puts
+the upstream binary in `/usr/local/bin` and points the unit at it with a
+drop-in (`/etc/systemd/system/containerd.service.d/upstream.conf`). The
+Ubuntu package stays for its unit, `runc` and the shim; rollback is removing
+the drop-in. Restarting containerd keeps the shims and their containers
+running (`KillMode=process`, `Delegate=yes`).
+
+### Configuration
+
+containerd (`/etc/containerd/config.toml`):
+
+```toml
+[plugins."io.containerd.snapshotter.v1.erofs"]
+  default_size = "4GiB"
+
+# so that `nerdctl pull --snapshotter erofs` can unpack; `run` does not need it
+[plugins."io.containerd.transfer.v1.local"]
+  [[plugins."io.containerd.transfer.v1.local".unpack_config]]
+    platform = "linux/amd64"
+    snapshotter = "overlayfs"
+  [[plugins."io.containerd.transfer.v1.local".unpack_config]]
+    platform = "linux/amd64"
+    snapshotter = "erofs"
+    differ = "erofs"
+```
+
+Agent (`/etc/nordkraft/config.env`): `ROOTFS_SNAPSHOTTER=erofs`. The agent
+then runs `nerdctl --snapshotter erofs run …` for every new container. Unset
+means containerd's default and no limit (dev nodes). Images are unpacked per
+snapshotter, so the first start of each image on erofs pulls and converts its
+layers once.
+
+### Costs
+
+- Each running container has a sparse `rwlayer.img` of `default_size`; only
+  written blocks use disk. Blocks freed inside the container are not returned
+  to the host until the container is removed, so a container that once wrote
+  4 GiB keeps 4 GiB of host disk until its next upgrade. Plan the root disk
+  for `default_size` × containers in the worst case.
+- Each committed image layer keeps a leftover `rwlayer.img` from its
+  extraction, about 75 MB of real data for a 4 GiB file. containerd's garbage
+  collector removes the container's own block file right after `rm`.
+- Layer conversion to EROFS happens once per image per node.
+
+### Containers that predate this change
+
+Running containers stay on overlayfs until their next upgrade; the agent's
+stop → rm → run moves them to erofs. Done on dellopt1 2026-11-29: containerd
+2.2.10 and nerdctl 2.4.2 installed, erofs enabled, verified with a throwaway
+Alpine under Kata (`df /` 3.9 GB, a 5 GB write stopped at 4 GiB, host root
+disk back to its previous usage after removal).
+
+### Checking
+
+```bash
+# Snapshotter and mount manager loaded
+ctr plugins ls | grep -E "erofs|mount-manager"
+
+# Which containers run on erofs, and their block files
+ctr -n default snapshots --snapshotter erofs ls
+ls -la /var/lib/containerd/io.containerd.snapshotter.v1.erofs/snapshots/*/rwlayer.img
+
+# From inside a container
+nordkraft shell <container> -- df -h /
+```
+
+### gVisor nodes
+
+A node that runs gVisor instead of Kata does not need any of this: runsc has
+its own cap, `--overlay2=root:self,size=4g` in the shim's `runsc_config`,
+which limits every sandbox's writable layer the same way.
+
 ## Out of scope
 
-Placement. Quotas cap each volume, but the scheduler does not yet check a
-node's free disk against the sum of the volumes it holds. That is a separate
-change on the controller.
+Placement. Quotas cap each volume and each rootfs, but the scheduler does
+not yet check a node's free disk against what the containers it holds may
+use. That is a separate change on the controller.
