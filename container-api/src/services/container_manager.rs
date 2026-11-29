@@ -180,6 +180,8 @@ pub struct ContainerManager {
     bridge_publish_addr: String,
     public_host: Option<String>,
     stop_timeout: u32,
+    /// `nerdctl --snapshotter` for new containers (None = containerd default).
+    rootfs_snapshotter: Option<String>,
 }
 
 impl ContainerManager {
@@ -206,6 +208,13 @@ impl ContainerManager {
             false
         };
 
+        match &config.rootfs_snapshotter {
+            Some(s) => {
+                info!("💽 Rootfs snapshotter: {s} (fixed-size writable layer per container)")
+            }
+            None => info!("💽 Rootfs snapshotter: containerd default (no per-container limit)"),
+        }
+
         Self {
             runtime_binary: config.container_runtime.clone(),
             use_kata,
@@ -217,6 +226,7 @@ impl ContainerManager {
             bridge_publish_addr: config.bridge_publish_addr.clone(),
             public_host: config.public_host.clone(),
             stop_timeout: config.container_stop_timeout,
+            rootfs_snapshotter: config.rootfs_snapshotter.clone(),
         }
     }
 
@@ -351,7 +361,14 @@ impl ContainerManager {
             .and_then(crate::models::restart_policy_flag)
             .map(str::to_string)
             .unwrap_or_else(|| self.restart_policy.clone());
-        let mut args = vec![
+        // Global nerdctl flags go before the subcommand. The snapshotter
+        // decides where the container's own writes land: with "erofs" the
+        // writable layer is a fixed-size block file (see setup/VOLUME_QUOTAS.md).
+        let mut args: Vec<String> = Vec::new();
+        if let Some(s) = &self.rootfs_snapshotter {
+            args.extend(["--snapshotter".to_string(), s.clone()]);
+        }
+        args.extend([
             "run".to_string(),
             "-d".to_string(),
             "--name".to_string(),
@@ -360,7 +377,7 @@ impl ContainerManager {
             restart,
             "--stop-timeout".to_string(),
             self.stop_timeout.to_string(),
-        ];
+        ]);
 
         // ========== NETWORK CONFIGURATION ==========
         let allocated_ip = if bridge {

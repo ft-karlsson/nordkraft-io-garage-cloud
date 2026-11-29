@@ -64,6 +64,12 @@ pub struct AppConfig {
     /// "required" (refuse persistent deploys that cannot be limited) or
     /// "off". See setup/VOLUME_QUOTAS.md.
     pub volume_quota: crate::services::volume_quota::QuotaMode,
+    /// containerd snapshotter for container root filesystems, passed to
+    /// `nerdctl --snapshotter`. Unset = containerd's default (overlayfs, no
+    /// size limit). Production nodes run "erofs": every container gets a
+    /// fixed-size writable layer, sized by `default_size` in containerd's
+    /// erofs section. See setup/VOLUME_QUOTAS.md, "Rootfs".
+    pub rootfs_snapshotter: Option<String>,
 
     // Container networking: "macvlan" (production, containers get LAN IPs)
     // or "bridge" (dev/local, containers behind nerdctl's default bridge with
@@ -314,6 +320,10 @@ pub fn init_config() -> AppConfig {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(crate::services::volume_quota::QuotaMode::Auto),
+        rootfs_snapshotter: env::var("ROOTFS_SNAPSHOTTER")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty()),
 
         // Networking — macvlan unless told otherwise
         network_mode: env::var("NETWORK_MODE")

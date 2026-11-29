@@ -4,6 +4,22 @@
 
 ---
 
+## November 2026 — v0.3.57
+
+**Containerens eget filsystem har også en grænse**
+
+Volumens størrelse blev håndhævet i v0.3.56, men det, en container skrev uden for sin volume,
+lå stadig uden grænse på nodens disk. Nu får hver container et flygtigt filsystem på fast
+4 GB: `df -h /` inde i containeren viser det, og skrivninger ud over det fejler i den
+container alene. Volumen er uændret og stadig det rette sted til data, der skal overleve
+`nordkraft upgrade`. Eksisterende containere får grænsen ved næste `upgrade`. Se
+[storage-guiden](guides/storage.md#containerens-eget-filsystem).
+
+`nordkraft container inspect` viser nu containerens miljøvariabler, også dem billedet selv
+sætter; tidligere var listen tom på grund af en begrænsning i den gamle nerdctl.
+
+---
+
 ## November 2026 — v0.3.56
 
 **Volumens størrelse gælder nu**

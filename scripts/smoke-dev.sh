@@ -58,7 +58,8 @@ wait_http() {
 
 # normalise a JSON doc for snapshotting: drop values that change every run,
 # and keep only Nordkraft's own container labels (images and the runtime add
-# their own, e.g. nginx sets maintainer and stop-signal).
+# their own, e.g. nginx sets maintainer and stop-signal). env_vars keeps the
+# names only: values follow the image version, HOSTNAME the container id.
 norm() {
   jq -S '
     walk(
@@ -72,6 +73,8 @@ norm() {
                           "container_id","name","container_name","hostname","container_ip","image","app_image",
                           "version","node_id","log-uri","state-dir")) then .value = "<var>"
             elif (.key == "access_url" or .key == "access_urls" or .key == "ipv6_url") then .value = "<var>"
+            elif (.key == "env_vars" and (.value | type) == "array") then
+              .value = (.value | map(split("=")[0]) | map(select(. != "HOSTNAME")) | sort)
             elif (.key == "status" and (.value | type) == "string" and (.value | test("^(Up|Exited)"))) then .value = "<state>"
             else . end)
       else . end)'
@@ -260,7 +263,9 @@ P=$("$NK" --json peer allow smoke-one --container "$N2")
 [[ "$(jq '.targets|length' <<<"$P")" == "2" ]] && ok "peer allow adds a target" || fail "peer allow" "$P"
 P=$("$NK" --json peer revoke smoke-one --container "$N2")
 [[ "$(jq '.targets|length' <<<"$P")" == "1" ]] && ok "peer revoke removes it" || fail "peer revoke" "$P"
-"$NK" --json peer show smoke-one | jq 'del(.live, .dangling) | .targets[] |= (del(.ip, .dangling) | .container = "<var>")' | snapshot peer-show
+# Not a pipeline: in a pipeline snapshot() runs in a subshell and a failure never reaches the counter.
+P=$("$NK" --json peer show smoke-one | jq 'del(.live, .dangling) | .targets[] |= (del(.ip, .dangling) | .container = "<var>")')
+snapshot peer-show <<<"$P"
 P=$("$NK" --json peer disable smoke-one)
 [[ "$(jq -r .status <<<"$P")" == "disabled" ]] && ok "peer disable" || fail "peer disable" "$P"
 P=$("$NK" --json peer enable smoke-one)

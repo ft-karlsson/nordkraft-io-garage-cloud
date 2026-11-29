@@ -1653,3 +1653,80 @@ pub fn build_container_config(
         labels: sandbox.labels.clone(),
     }
 }
+
+// ============= ADMIN LOOKUPS =============
+
+/// A user row by id, whatever its account status. Admin tooling only: the
+/// request guards resolve users from their tunnel address, never from an id.
+pub async fn get_user_by_id(
+    pool: &PgPool,
+    user_id: &str,
+) -> Result<Option<crate::models::User>, Box<dyn std::error::Error + Send + Sync>> {
+    let row = sqlx::query(
+        "SELECT id, email, full_name, wireguard_public_key, wireguard_ip,
+                plan_id, account_status, primary_garage_id, user_slot
+         FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|row| crate::models::User {
+        id: row.get("id"),
+        email: row.get("email"),
+        full_name: row.get("full_name"),
+        wireguard_public_key: row.get("wireguard_public_key"),
+        wireguard_ip: row.get("wireguard_ip"),
+        plan_id: row.get("plan_id"),
+        account_status: row.get("account_status"),
+        allowed_actions: vec![
+            "deploy".to_string(),
+            "list".to_string(),
+            "stop".to_string(),
+            "delete".to_string(),
+        ],
+        primary_garage_id: row.get("primary_garage_id"),
+        user_slot: row.get("user_slot"),
+    }))
+}
+
+/// The columns of a `containers` row an admin redeploy needs, whoever owns it.
+#[derive(Debug, Clone)]
+pub struct ContainerRow {
+    pub container_name: String,
+    pub user_id: String,
+    pub image: String,
+    pub status: String,
+    pub node_id: String,
+    pub internal_ip: Option<String>,
+    pub cpu_limit: Option<f64>,
+    pub memory_limit_mb: Option<i64>,
+    pub exposed_ports: serde_json::Value,
+}
+
+pub async fn get_container_row(
+    pool: &PgPool,
+    container_name: &str,
+) -> Result<Option<ContainerRow>, Box<dyn std::error::Error + Send + Sync>> {
+    let row = sqlx::query(
+        "SELECT container_name, user_id, image, status, node_id, internal_ip,
+                cpu_limit::float8 AS cpu_limit, memory_limit_mb::int8 AS memory_limit_mb,
+                exposed_ports
+         FROM containers WHERE container_name = $1 AND status <> 'deleted'",
+    )
+    .bind(container_name)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|row| ContainerRow {
+        container_name: row.get("container_name"),
+        user_id: row.get("user_id"),
+        image: row.get("image"),
+        status: row.get("status"),
+        node_id: row.get("node_id"),
+        internal_ip: row.get("internal_ip"),
+        cpu_limit: row.get("cpu_limit"),
+        memory_limit_mb: row.get("memory_limit_mb"),
+        exposed_ports: row
+            .try_get::<serde_json::Value, _>("exposed_ports")
+            .unwrap_or(serde_json::Value::Array(vec![])),
+    }))
+}

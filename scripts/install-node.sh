@@ -78,7 +78,13 @@ WG_PORT="51820"
 API_PORT="8001"
 VPN_SERVER_IP="172.20.0.254"
 GITHUB_REPO="ft-karlsson/nordkraft-io-garage-cloud"
-NERDCTL_VERSION="2.0.3"
+# Upstream containerd: Ubuntu's package (2.2.1) predates the mount-manager fixes the
+# EROFS snapshotter's block mode needs (>= 2.2.3). The package stays installed for its
+# unit, runc and shims; the upstream binary takes over via a systemd drop-in.
+CONTAINERD_VERSION="2.2.10"
+NERDCTL_VERSION="2.4.2"
+# Fixed size of every container's own writable layer (not the volume). See setup/VOLUME_QUOTAS.md
+ROOTFS_SIZE="${ROOTFS_SIZE:-4GiB}"
 CNI_VERSION="1.6.2"
 KATA_VERSION="3.25.0"
 
@@ -144,15 +150,37 @@ section "Phase 1: Packages"
 # =============================================================================
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-PKGS=(curl jq uuid-runtime ca-certificates containerd iptables file zstd xfsprogs)
+PKGS=(curl jq uuid-runtime ca-certificates containerd iptables file zstd xfsprogs erofs-utils)
 if $IS_SERVER; then PKGS+=(postgresql postgresql-client); fi
 if ! $DEV; then PKGS+=(wireguard wireguard-tools nftables); fi
 apt-get install -y -qq "${PKGS[@]}"
 log "Packages installed"
 
+# --- containerd (upstream binary over the Ubuntu package) --------------------
+CONTAINERD_CHANGED=false
+if ! $DEV && [[ "$(/usr/local/bin/containerd --version 2>/dev/null | awk '{print $3}')" != "v${CONTAINERD_VERSION}" ]]; then
+  log "Installing containerd ${CONTAINERD_VERSION} to /usr/local/bin..."
+  TMP=$(mktemp -d)
+  curl -fsSL -o "$TMP/containerd.tar.gz" \
+    "https://github.com/containerd/containerd/releases/download/v${CONTAINERD_VERSION}/containerd-${CONTAINERD_VERSION}-linux-${GO_ARCH}.tar.gz"
+  curl -fsSL -o "$TMP/containerd.tar.gz.sha256sum" \
+    "https://github.com/containerd/containerd/releases/download/v${CONTAINERD_VERSION}/containerd-${CONTAINERD_VERSION}-linux-${GO_ARCH}.tar.gz.sha256sum"
+  (cd "$TMP" && sed "s/ .*/  containerd.tar.gz/" containerd.tar.gz.sha256sum | sha256sum -c - >/dev/null) \
+    || error "containerd ${CONTAINERD_VERSION}: checksum mismatch"
+  tar -xzf "$TMP/containerd.tar.gz" -C /usr/local   # bin/containerd, ctr, containerd-shim-runc-v2
+  rm -rf "$TMP"
+  mkdir -p /etc/systemd/system/containerd.service.d
+  printf '[Service]\n# upstream containerd (EROFS block mode needs >= 2.2.3); Ubuntu package kept for rollback\nExecStart=\nExecStart=/usr/local/bin/containerd\n' \
+    > /etc/systemd/system/containerd.service.d/upstream.conf
+  svc daemon-reload
+  CONTAINERD_CHANGED=true
+fi
+log "containerd $({ /usr/local/bin/containerd --version 2>/dev/null || containerd --version; } | awk '{print $3}')"
+
 # --- nerdctl ----------------------------------------------------------------
-if ! command -v nerdctl >/dev/null; then
+if [[ "$(nerdctl --version 2>/dev/null | awk '{print $3}')" != "${NERDCTL_VERSION}" ]]; then
   log "Installing nerdctl ${NERDCTL_VERSION}..."
+  [[ -x /usr/local/bin/nerdctl ]] && cp -a /usr/local/bin/nerdctl "/usr/local/bin/nerdctl-$(nerdctl --version | awk '{print $3}')"
   curl -fsSL "https://github.com/containerd/nerdctl/releases/download/v${NERDCTL_VERSION}/nerdctl-${NERDCTL_VERSION}-linux-${GO_ARCH}.tar.gz" \
     | tar -xz -C /usr/local/bin/ nerdctl
 fi
@@ -172,7 +200,38 @@ mkdir -p /etc/containerd
 if [[ ! -f /etc/containerd/config.toml ]]; then
   containerd config default > /etc/containerd/config.toml
 fi
+# EROFS snapshotter in block mode: each container's writable layer is a block file of
+# ROOTFS_SIZE, so writes outside the volume cannot fill the node. The agent selects it
+# with ROOTFS_SNAPSHOTTER=erofs. The transfer entries let `nerdctl pull --snapshotter erofs`
+# unpack too (the agent itself pulls through `run`); listing them replaces the default, so
+# overlayfs is listed as well.
+if ! $DEV; then
+  printf 'erofs\n' > /etc/modules-load.d/erofs.conf
+  modprobe erofs || warn "erofs kernel module not available — rootfs limits off"
+  if ! grep -q 'snapshotter.v1.erofs' /etc/containerd/config.toml; then
+    cat >> /etc/containerd/config.toml <<CONF
+
+# EROFS snapshotter: fixed-size writable layer per container. See setup/VOLUME_QUOTAS.md
+[plugins."io.containerd.snapshotter.v1.erofs"]
+  default_size = "${ROOTFS_SIZE}"
+
+[plugins."io.containerd.transfer.v1.local"]
+  [[plugins."io.containerd.transfer.v1.local".unpack_config]]
+    platform = "linux/${GO_ARCH}"
+    snapshotter = "overlayfs"
+    differ = "walking"
+  [[plugins."io.containerd.transfer.v1.local".unpack_config]]
+    platform = "linux/${GO_ARCH}"
+    snapshotter = "erofs"
+    differ = "erofs"
+CONF
+    CONTAINERD_CHANGED=true
+  fi
+fi
 svc enable-now containerd
+if $CONTAINERD_CHANGED; then
+  svc restart containerd   # shims (KillMode=process) and their containers keep running
+fi
 log "containerd configured"
 
 # --- Kata (optional, production isolation) -----------------------------------
@@ -392,6 +451,8 @@ INGRESS_ENABLED=false
 QUOTA_ENFORCED=false
 # Per-volume disk limits (XFS project quotas): auto | required | off. See setup/VOLUME_QUOTAS.md
 VOLUME_QUOTA=auto
+# Fixed-size writable layer per container via the EROFS snapshotter (erofs | empty = unlimited)
+ROOTFS_SNAPSHOTTER=erofs
 RUST_LOG=info
 EOF
     EXEC="/usr/local/bin/nordkraft-node"
@@ -415,6 +476,8 @@ ADMIN_API_KEY=unused-on-agent
 USE_KATA=$($KATA && echo true || echo false)
 # Per-volume disk limits (XFS project quotas): auto | required | off. See setup/VOLUME_QUOTAS.md
 VOLUME_QUOTA=auto
+# Fixed-size writable layer per container via the EROFS snapshotter (erofs | empty = unlimited)
+ROOTFS_SNAPSHOTTER=erofs
 RUST_LOG=info
 EOF
     EXEC="/usr/local/bin/nordkraft-node"

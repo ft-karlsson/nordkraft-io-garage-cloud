@@ -39,6 +39,14 @@ nordkraft upgrade campfire
 Containeren genstarter, data bliver. En volume kan også gøres mindre, men er den allerede
 større end den nye grænse, fejler skrivninger indtil der er ryddet op.
 
+## Containerens eget filsystem
+
+Alt, hvad containeren skriver uden for sin volume (`/tmp`, logfiler, en sti appen ikke blev
+bedt om at lægge på volumen), lander i containerens eget, flygtige filsystem. Det forsvinder
+ved `nordkraft upgrade`, og det er begrænset til **4 GB per container** – `df -h /` inde i
+containeren viser den grænse, og skrivninger ud over den fejler med `ENOSPC`. Data, der skal
+overleve og vokse, hører til på volumen.
+
 ## Backup og gendannelse
 
 En backup er hele volumen som én fil på din egen maskine. Jeg gemmer ingen kopier på
