@@ -259,6 +259,22 @@ pub(crate) fn unread_limits(c: &ContainerInspectResponse) -> Vec<&'static str> {
     unread
 }
 
+/// The env a running container shows, minus what the runtime set itself: the
+/// platform's `NK_*`, `HOME` and `PATH`, and `HOSTNAME`, which the runtime sets
+/// to the container id. Kept in the spec, `HOSTNAME` would differ from the live
+/// container after every upgrade and show up as a change in `diff`.
+pub(crate) fn spec_env_from_vars(vars: &[String]) -> HashMap<String, String> {
+    vars.iter()
+        .filter(|e| {
+            !e.starts_with("NK_")
+                && !e.starts_with("HOME=")
+                && !e.starts_with("PATH=")
+                && !e.starts_with("HOSTNAME=")
+        })
+        .filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+        .collect()
+}
+
 pub(crate) fn spec_from_inspect(c: &ContainerInspectResponse) -> DeploymentSpec {
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
@@ -269,16 +285,7 @@ pub(crate) fn spec_from_inspect(c: &ContainerInspectResponse) -> DeploymentSpec 
         .filter_map(|p| p["port"].as_u64().map(|v| v as u16))
         .collect();
 
-    // Parse env vars (skip internal NK_ vars, HOME, PATH)
-    let env: HashMap<String, String> = c
-        .env_vars
-        .iter()
-        .filter(|e| !e.starts_with("NK_") && !e.starts_with("HOME=") && !e.starts_with("PATH="))
-        .filter_map(|e| {
-            e.split_once('=')
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-        })
-        .collect();
+    let env = spec_env_from_vars(&c.env_vars);
 
     // Parse memory from bytes to human string
     let memory = c
@@ -945,6 +952,25 @@ pub(crate) fn coerce_array_element(raw: &str) -> Value {
 #[cfg(test)]
 mod storage_diff_tests {
     use super::*;
+
+    #[test]
+    fn init_drops_runtime_env() {
+        let vars: Vec<String> = [
+            "PATH=/usr/bin",
+            "HOME=/root",
+            "HOSTNAME=a0f03cf66375",
+            "NK_USER_SLOT=1",
+            "APP_MODE=prod",
+            "EMPTY=",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let env = spec_env_from_vars(&vars);
+        assert_eq!(env.len(), 2, "{env:?}");
+        assert_eq!(env["APP_MODE"], "prod");
+        assert_eq!(env["EMPTY"], "");
+    }
 
     fn spec(persistence: bool, path: Option<&str>, size: &str) -> DeploymentSpec {
         DeploymentSpec {

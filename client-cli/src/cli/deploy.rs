@@ -217,6 +217,13 @@ pub(crate) async fn handle_deploy(
         }
     }
 
+    // Save the .nk spec before any output path returns: `--json` (the MCP server,
+    // scripts) must leave one behind too, or a later `spec-set` finds nothing.
+    let spec_saved = result
+        .container_name
+        .as_ref()
+        .map(|name| save_deployment_spec(&deploy::spec_for(&input, name, result.garage.as_deref())));
+
     if json_output {
         let mut out = serde_json::to_value(&result)?;
         if let Some(r) = restore_report {
@@ -311,11 +318,9 @@ pub(crate) async fn handle_deploy(
         result.container_name.as_deref().unwrap_or("<name>")
     );
 
-    // Save .nk deployment spec
-    if let Some(name) = &result.container_name {
-        let spec = deploy::spec_for(&input, name, result.garage.as_deref());
-        match save_deployment_spec(&spec) {
-            Ok(_) if !json_output => {
+    if let (Some(name), Some(saved)) = (&result.container_name, spec_saved) {
+        match saved {
+            Ok(()) => {
                 println!();
                 println!(
                     "   {} Saved deployment spec → {}",
@@ -323,10 +328,7 @@ pub(crate) async fn handle_deploy(
                     format!("~/.nordkraft/deployments/{}.nk", name).dimmed()
                 );
             }
-            Err(e) if !json_output => {
-                eprintln!("   {} Could not save .nk spec: {}", "⚠".yellow(), e);
-            }
-            _ => {}
+            Err(e) => eprintln!("   {} Could not save .nk spec: {}", "⚠".yellow(), e),
         }
     }
 

@@ -22,6 +22,10 @@ en. Nu er de et tmpfs inden for containerens hukommelsesgrænse, medmindre `--vo
 peger på dem. `nordkraft container inspect` meldte desuden persistence for alle containere;
 nu kun for dem med en volume.
 
+To småting i CLI'en: `nordkraft deploy --json` gemte ingen `.nk`-spec, så en `spec-set` bagefter
+fandt ingen (det ramte MCP-serveren, som altid bruger `--json`). Og `nordkraft init` tog
+containerens `HOSTNAME` med i specen, så `diff` viste en ændring efter hver `upgrade`.
+
 ---
 
 ## November 2026 — v0.3.58

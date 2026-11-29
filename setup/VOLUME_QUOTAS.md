@@ -352,3 +352,15 @@ second upgrade, gets the off-switch refused, and finds `registry:3`'s
 container recreated with `-v /data` (an anonymous volume holding one file)
 upgraded to persistence came back with the file on the managed volume and
 `nerdctl volume ls` empty.
+
+Deployed to production 2026-11-29 16:31 UTC (dellopt1 agent, then the
+controller; pg_dumpall taken first). Checked there with the 0.3.59 CLI:
+inspect now reports persistence only for the five containers with a bind
+mount (all ten said `true` before); a fresh nginx without persistence got a
+volume through `spec-set storage.persistence true` + `diff` + `upgrade`
+(bind mount at /data, 256 MB enforced), a `volume_size` change alone was a
+diff and an upgrade with the data kept, turning persistence off was refused
+with the container still running, `registry:3` came up with
+`/var/lib/registry` as a 512 MB tmpfs and no new entry in `nerdctl volume
+ls`, and removing both left the count at 26 and no managed volume dir
+behind.
