@@ -77,21 +77,32 @@ pub async fn deploy_container(
         }
     }
 
-    // Find best node
-    let target_node = match select_garage_hardware_node(
+    // Find a node with room on its disks for this container
+    let need = crate::services::node_capacity::Need {
+        volume_mb: if deploy_req.enable_persistence.unwrap_or(false) {
+            deploy_req
+                .volume_size
+                .as_deref()
+                .and_then(crate::services::volume_quota::parse_size_mb)
+                .unwrap_or(crate::services::volume_quota::DEFAULT_SIZE_MB)
+        } else {
+            0
+        },
+        rootfs_mb: app_state.config.node_rootfs_size_mb,
+    };
+    let target_node = match crate::services::placement::pick_node(
         pool.inner(),
+        orchestrator,
+        &app_state.config,
         &target_garage,
         &deploy_req.hardware_preference,
         &deploy_req.architecture,
+        &need,
     )
     .await
     {
         Ok(node) => node,
-        Err(e) => {
-            return Json(serde_json::json!({
-                "error": format!("Failed to select node: {}", e)
-            }));
-        }
+        Err(e) => return Json(serde_json::json!({ "error": e })),
     };
 
     let container_name = format!("app-{}", uuid::Uuid::new_v4());
@@ -1119,7 +1130,77 @@ pub async fn upgrade_container(
     };
 
     // 3. Merge upgrade over stored config
-    let merged = merge_upgrade(&stored_config, &upgrade_req);
+    let mut merged = merge_upgrade(&stored_config, &upgrade_req);
+
+    // Persistence can be turned on by an upgrade: the node gives the
+    // container a volume and carries over what the image kept at that path
+    // in an anonymous volume. It cannot be turned off this way — the volume
+    // holds the tenant's data, and an upgrade must not drop it.
+    if stored_config.enable_persistence && !merged.enable_persistence {
+        return Json(serde_json::json!({
+            "error": "Persistence cannot be turned off by an upgrade: the volume holds the \
+                      container's data. Keep storage.persistence on, or remove the container \
+                      to drop the volume."
+        }));
+    }
+    if merged.enable_persistence
+        && merged
+            .volume_path
+            .as_deref()
+            .is_none_or(|p| p.trim().is_empty())
+    {
+        merged.volume_path = Some("/data".to_string());
+    }
+
+    // More promised volume space — a bigger volume, or a first one — needs
+    // room in the plan and on the node the container lives on.
+    let volume_mb = |c: &crate::models::ContainerConfig| {
+        if c.enable_persistence {
+            crate::services::volume_quota::parse_size_mb(&c.volume_size).unwrap_or(0)
+        } else {
+            0
+        }
+    };
+    let (before, after) = (volume_mb(&stored_config), volume_mb(&merged));
+    if after > before {
+        let extra = after - before;
+        match check_plan_quota(
+            pool.inner(),
+            &user.0.id,
+            0.0,
+            "0m",
+            &format!("{extra}m"),
+            true,
+        )
+        .await
+        {
+            Ok(quota) if !quota.allowed => {
+                return Json(serde_json::json!({
+                    "error": quota.reason.unwrap_or_else(|| "Plan quota exceeded".to_string()),
+                    "plan": quota.plan.display_name,
+                }));
+            }
+            Err(e) => {
+                return Json(serde_json::json!({
+                    "error": format!("Quota check failed: {}. Upgrade blocked.", e)
+                }));
+            }
+            Ok(_) => {}
+        }
+        if let Ok(node_id) = find_container_node(pool.inner(), &container_name).await {
+            if let Err(e) = crate::services::placement::room_for_growth(
+                pool.inner(),
+                orchestrator,
+                &app_state.config,
+                &node_id,
+                extra,
+            )
+            .await
+            {
+                return Json(serde_json::json!({ "error": e }));
+            }
+        }
+    }
 
     dispatch_upgrade(
         &container_name,
@@ -1313,15 +1394,14 @@ async fn upgrade_local(
         warn!("Stop failed (may already be stopped): {}", e);
     }
 
-    // Step B: Remove container WITHOUT cleaning up volumes.
-    // We call nerdctl rm directly — NOT remove_container() which deletes volumes.
+    // Step B: Remove the container shell. The managed volume stays on disk;
+    // an anonymous volume the image made is carried over or removed.
     info!("🗑️  Upgrade: removing container shell {}", container_name);
-    let rm_output = tokio::process::Command::new("nerdctl")
-        .args(["rm", "-f", container_name])
-        .output()
-        .await;
-
-    if let Err(e) = &rm_output {
+    if let Err(e) = app_state
+        .container_manager
+        .retire_for_upgrade(container_name, user.0.user_slot, merged)
+        .await
+    {
         return Json(serde_json::json!({
             "error": format!("Failed to remove old container: {}", e)
         }));

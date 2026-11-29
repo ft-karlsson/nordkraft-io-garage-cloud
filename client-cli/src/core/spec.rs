@@ -259,6 +259,22 @@ pub(crate) fn unread_limits(c: &ContainerInspectResponse) -> Vec<&'static str> {
     unread
 }
 
+/// The env a running container shows, minus what the runtime set itself: the
+/// platform's `NK_*`, `HOME` and `PATH`, and `HOSTNAME`, which the runtime sets
+/// to the container id. Kept in the spec, `HOSTNAME` would differ from the live
+/// container after every upgrade and show up as a change in `diff`.
+pub(crate) fn spec_env_from_vars(vars: &[String]) -> HashMap<String, String> {
+    vars.iter()
+        .filter(|e| {
+            !e.starts_with("NK_")
+                && !e.starts_with("HOME=")
+                && !e.starts_with("PATH=")
+                && !e.starts_with("HOSTNAME=")
+        })
+        .filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+        .collect()
+}
+
 pub(crate) fn spec_from_inspect(c: &ContainerInspectResponse) -> DeploymentSpec {
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
@@ -269,16 +285,7 @@ pub(crate) fn spec_from_inspect(c: &ContainerInspectResponse) -> DeploymentSpec 
         .filter_map(|p| p["port"].as_u64().map(|v| v as u16))
         .collect();
 
-    // Parse env vars (skip internal NK_ vars, HOME, PATH)
-    let env: HashMap<String, String> = c
-        .env_vars
-        .iter()
-        .filter(|e| !e.starts_with("NK_") && !e.starts_with("HOME=") && !e.starts_with("PATH="))
-        .filter_map(|e| {
-            e.split_once('=')
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-        })
-        .collect();
+    let env = spec_env_from_vars(&c.env_vars);
 
     // Parse memory from bytes to human string
     let memory = c
@@ -305,12 +312,19 @@ pub(crate) fn spec_from_inspect(c: &ContainerInspectResponse) -> DeploymentSpec 
                 .map(|s| s.to_string())
         });
 
-    let persistence = !c
-        .volume_mounts
-        .iter()
-        .filter(|m| !m.starts_with("tmpfs:"))
-        .collect::<Vec<_>>()
-        .is_empty();
+    // A managed volume is a bind mount; tmpfs mounts are not persistence.
+    // Controllers before 0.3.59 report persistence_enabled for every
+    // container, so the mounts are checked as well.
+    let persistence =
+        c.persistence_enabled && c.volume_mounts.iter().any(|m| !m.starts_with("tmpfs:"));
+    let volume_path = if persistence { volume_path } else { None };
+    // The size as the node enforces it, when it reports one.
+    let volume_size = c
+        .volume
+        .as_ref()
+        .filter(|v| v.size_mb > 0)
+        .map(|v| format_size_spec(v.size_mb))
+        .unwrap_or_else(default_volume_size);
 
     DeploymentSpec {
         deployment: DeploymentMeta {
@@ -336,7 +350,7 @@ pub(crate) fn spec_from_inspect(c: &ContainerInspectResponse) -> DeploymentSpec 
         storage: StorageSpec {
             persistence,
             volume_path,
-            volume_size: "1g".to_string(), // default — not available from inspect
+            volume_size,
         },
         env,
         placement: PlacementSpec {
@@ -380,6 +394,41 @@ pub(crate) fn normalize_image(image: &str) -> String {
         .or_else(|| resolved.strip_prefix("docker.io/"))
         .unwrap_or(&resolved)
         .to_string()
+}
+
+/// "on (/data, 1g)" or "off": one value for the persistence diff line.
+fn storage_summary(s: &StorageSpec) -> String {
+    if s.persistence {
+        format!(
+            "on ({}, {})",
+            s.volume_path.as_deref().unwrap_or("/data"),
+            s.volume_size
+        )
+    } else {
+        "off".to_string()
+    }
+}
+
+/// A size spec ("1g", "512m", "2048") in MB; None when it is not one.
+pub(crate) fn size_mb(spec: &str) -> Option<u64> {
+    let s = spec.trim().to_lowercase();
+    let (num, unit) = s.split_at(s.trim_end_matches(|c: char| c.is_ascii_alphabetic()).len());
+    let n: u64 = num.trim().parse().ok()?;
+    match unit {
+        "g" | "gb" => Some(n * 1024),
+        "m" | "mb" | "" => Some(n),
+        "k" | "kb" => Some(n / 1024),
+        _ => None,
+    }
+}
+
+/// MB as the shortest size spec: "1g" for 1024, "512m" for 512.
+pub(crate) fn format_size_spec(mb: u64) -> String {
+    if mb > 0 && mb.is_multiple_of(1024) {
+        format!("{}g", mb / 1024)
+    } else {
+        format!("{}m", mb)
+    }
 }
 
 pub(crate) fn compute_diff(spec: &DeploymentSpec, live: &DeploymentSpec) -> Vec<SpecDiff> {
@@ -447,6 +496,35 @@ pub(crate) fn compute_diff(spec: &DeploymentSpec, live: &DeploymentSpec) -> Vec<
             live_value: live.network.ipv6.to_string(),
             kind: DiffKind::Changed,
         });
+    }
+
+    // Storage. Persistence can be turned on by an upgrade (the node carries
+    // over what the image kept at that path); the path and size only matter
+    // while it is on. Sizes compare in MB, so "1g" equals "1024m".
+    if spec.storage.persistence != live.storage.persistence {
+        diffs.push(SpecDiff {
+            field: "persistence".to_string(),
+            spec_value: storage_summary(&spec.storage),
+            live_value: storage_summary(&live.storage),
+            kind: DiffKind::Changed,
+        });
+    } else if spec.storage.persistence {
+        if spec.storage.volume_path != live.storage.volume_path {
+            diffs.push(SpecDiff {
+                field: "volume_path".to_string(),
+                spec_value: spec.storage.volume_path.clone().unwrap_or_default(),
+                live_value: live.storage.volume_path.clone().unwrap_or_default(),
+                kind: DiffKind::Changed,
+            });
+        }
+        if size_mb(&spec.storage.volume_size) != size_mb(&live.storage.volume_size) {
+            diffs.push(SpecDiff {
+                field: "volume_size".to_string(),
+                spec_value: spec.storage.volume_size.clone(),
+                live_value: live.storage.volume_size.clone(),
+                kind: DiffKind::Changed,
+            });
+        }
     }
 
     // Command
@@ -869,4 +947,109 @@ pub(crate) fn coerce_array_element(raw: &str) -> Value {
         _ => {}
     }
     Value::from(raw)
+}
+
+#[cfg(test)]
+mod storage_diff_tests {
+    use super::*;
+
+    #[test]
+    fn init_drops_runtime_env() {
+        let vars: Vec<String> = [
+            "PATH=/usr/bin",
+            "HOME=/root",
+            "HOSTNAME=a0f03cf66375",
+            "NK_USER_SLOT=1",
+            "APP_MODE=prod",
+            "EMPTY=",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let env = spec_env_from_vars(&vars);
+        assert_eq!(env.len(), 2, "{env:?}");
+        assert_eq!(env["APP_MODE"], "prod");
+        assert_eq!(env["EMPTY"], "");
+    }
+
+    fn spec(persistence: bool, path: Option<&str>, size: &str) -> DeploymentSpec {
+        DeploymentSpec {
+            deployment: DeploymentMeta {
+                name: "app".to_string(),
+                image: "nginx:alpine".to_string(),
+                revision: 0,
+                command: None,
+                created: String::new(),
+                updated: String::new(),
+            },
+            resources: ResourceSpec {
+                cpu: 0.5,
+                memory: "512m".to_string(),
+            },
+            network: NetworkSpec {
+                ports: vec![80],
+                ipv6: false,
+            },
+            storage: StorageSpec {
+                persistence,
+                volume_path: path.map(str::to_string),
+                volume_size: size.to_string(),
+            },
+            env: HashMap::new(),
+            placement: PlacementSpec::default(),
+            lifecycle: LifecycleSpec::default(),
+            labels: HashMap::new(),
+        }
+    }
+
+    fn changed(diffs: &[SpecDiff]) -> Vec<String> {
+        diffs
+            .iter()
+            .filter(|d| d.kind != DiffKind::Same)
+            .map(|d| d.field.clone())
+            .collect()
+    }
+
+    #[test]
+    fn turning_persistence_on_is_a_change() {
+        let d = compute_diff(&spec(true, Some("/data"), "1g"), &spec(false, None, "1g"));
+        assert_eq!(changed(&d), vec!["persistence"]);
+        let p = d.iter().find(|d| d.field == "persistence").unwrap();
+        assert_eq!(p.spec_value, "on (/data, 1g)");
+        assert_eq!(p.live_value, "off");
+    }
+
+    #[test]
+    fn size_and_path_count_only_while_on() {
+        let d = compute_diff(
+            &spec(true, Some("/data"), "2g"),
+            &spec(true, Some("/data"), "1g"),
+        );
+        assert_eq!(changed(&d), vec!["volume_size"]);
+        let d = compute_diff(
+            &spec(true, Some("/srv"), "1g"),
+            &spec(true, Some("/data"), "1g"),
+        );
+        assert_eq!(changed(&d), vec!["volume_path"]);
+        // "1g" and "1024m" are the same size
+        let d = compute_diff(
+            &spec(true, Some("/data"), "1g"),
+            &spec(true, Some("/data"), "1024m"),
+        );
+        assert!(changed(&d).is_empty(), "{:?}", changed(&d));
+        // off on both sides: whatever the fields say, nothing to apply
+        let d = compute_diff(&spec(false, Some("/x"), "9g"), &spec(false, None, "1g"));
+        assert!(changed(&d).is_empty());
+    }
+
+    #[test]
+    fn sizes_parse_and_print() {
+        assert_eq!(size_mb("1g"), Some(1024));
+        assert_eq!(size_mb(" 512M "), Some(512));
+        assert_eq!(size_mb("2048"), Some(2048));
+        assert_eq!(size_mb("lots"), None);
+        assert_eq!(format_size_spec(1024), "1g");
+        assert_eq!(format_size_spec(5 * 1024), "5g");
+        assert_eq!(format_size_spec(256), "256m");
+    }
 }

@@ -39,6 +39,23 @@ nordkraft upgrade campfire
 Containeren genstarter, data bliver. En volume kan også gøres mindre, men er den allerede
 større end den nye grænse, fejler skrivninger indtil der er ryddet op.
 
+## Slå persistence til senere
+
+En container, der blev deployet uden `--persistence`, kan få en volume bagefter: sæt
+`storage.persistence` og `storage.volume_path` (og eventuelt `storage.volume_size`) i specen
+og kør `nordkraft upgrade`.
+
+```bash
+nordkraft spec-set app storage.persistence true
+nordkraft spec-set app storage.volume_path /data
+nordkraft upgrade app
+```
+
+Har billedet selv erklæret stien som `VOLUME`, og har containeren allerede skrevet data der,
+følger de med over i den nye volume. Den modsatte vej går ikke: persistence kan ikke slås
+fra med `upgrade`, for volumen rummer containerens data. Skal volumen væk, så fjern
+containeren.
+
 ## Containerens eget filsystem
 
 Alt, hvad containeren skriver uden for sin volume (`/tmp`, logfiler, en sti appen ikke blev
@@ -46,6 +63,10 @@ bedt om at lægge på volumen), lander i containerens eget, flygtige filsystem. 
 ved `nordkraft upgrade`, og det er begrænset til **4 GB per container** – `df -h /` inde i
 containeren viser den grænse, og skrivninger ud over den fejler med `ENOSPC`. Data, der skal
 overleve og vokse, hører til på volumen.
+
+Stier, som billedet selv erklærer som `VOLUME` (fx `/var/lib/postgresql/data` i `postgres`), men som ikke er
+containerens volume, er et tmpfs: det tæller med i containerens hukommelsesgrænse og tømmes,
+hver gang containeren starter. Skal data der blive, så peg `--volume-path` på stien.
 
 ## Backup og gendannelse
 

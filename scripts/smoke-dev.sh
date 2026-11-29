@@ -241,7 +241,42 @@ EX=$(curl -fsS -X POST "$API/containers/$NW/exec" -H 'Content-Type: application/
 "$NK" -y rm --force "$NW" >/dev/null 2>&1 || true
 
 # =============================================================================
-step "4c · child peers (rows + CLI; dev mode has no WireGuard, so nothing is applied)"
+step "4c · upgrade turns persistence on; image VOLUME paths are tmpfs"
+# N1 was deployed without persistence. Turning it on through upgrade must give
+# it a volume (regression: the field was dropped and the container came back
+# without one); turning it off again must be refused — the volume holds data.
+UP=$(curl -fsS -X PUT "$API/containers/$N1/upgrade" -H 'Content-Type: application/json' \
+  -d '{"enable_persistence":true,"volume_path":"/data","volume_size":"256m"}')
+jq -e '.error == null' <<<"$UP" >/dev/null && ok "upgrade with persistence accepted" || fail "upgrade with persistence" "$UP"
+wait_http "$URL1" && ok "served again after upgrade, same URL" || fail "not served after upgrade" ""
+INS=$(curl -fsS "$API/containers/$N1")
+[[ "$(jq -r .persistence_enabled <<<"$INS")" == "true" ]] && ok "inspect: persistence on" || fail "persistence after upgrade" "$INS"
+jq -e '.volume_mounts | any(endswith(":/data") and (startswith("tmpfs:") | not))' <<<"$INS" >/dev/null && ok "volume mounted at /data" || fail "no volume at /data" "$INS"
+[[ "$(jq -r .volume.size_mb <<<"$INS")" == "256" ]] && ok "volume size 256 MB" || fail "volume size" "$INS"
+"$NK" exec "$N1" -- sh -c 'echo kept > /data/smoke' >/dev/null && ok "wrote to the volume" || fail "write to volume" ""
+UP=$(curl -fsS -X PUT "$API/containers/$N1/upgrade" -H 'Content-Type: application/json' -d '{"enable_persistence":false}')
+jq -e '.error' <<<"$UP" >/dev/null && ok "turning persistence off is refused" || fail "persistence off was accepted" "$UP"
+curl -fsS -X PUT "$API/containers/$N1/upgrade" -H 'Content-Type: application/json' -d '{"volume_size":"256m"}' >/dev/null
+wait_http "$URL1" || true
+EX=$("$NK" --json exec "$N1" -- cat /data/smoke 2>/dev/null || true)
+[[ "$(jq -r .stdout <<<"$EX")" == "kept" ]] && ok "data survived the next upgrade" || fail "data lost on upgrade" "$EX"
+# An image VOLUME (registry:3 declares /var/lib/registry) must not become an
+# anonymous volume outside every quota: without persistence it is a tmpfs.
+OUT=$("$NK" -y --json deploy registry:3)
+NR=$(jq -r .container_name <<<"$OUT")
+INS=""
+for _ in $(seq 1 30); do
+  INS=$(curl -fsS "$API/containers/$NR" 2>/dev/null || true)
+  [[ "$(jq -r .status <<<"$INS" 2>/dev/null)" == "running" ]] && break
+  sleep 1
+done
+[[ "$(jq -r .status <<<"$INS" 2>/dev/null)" == "running" ]] && ok "registry:3 running" || fail "registry:3 not running" "$OUT $INS"
+jq -e '.volume_mounts | index("tmpfs:/var/lib/registry")' <<<"$INS" >/dev/null 2>&1 && ok "image VOLUME /var/lib/registry is a tmpfs" || fail "image VOLUME /var/lib/registry is not a tmpfs" "$INS"
+[[ "$(jq -r .persistence_enabled <<<"$INS" 2>/dev/null)" == "false" ]] && ok "inspect: no persistence reported" || fail "persistence reported without a volume" "$INS"
+"$NK" -y rm --force "$NR" >/dev/null 2>&1 || true
+
+# =============================================================================
+step "4d · child peers (rows + CLI; dev mode has no WireGuard, so nothing is applied)"
 # Keys are 44-char base64 shapes; dev user is slot 99, so peers get 172.20.99.N.
 KA="$(head -c 43 </dev/zero | tr '\0' A)="; KB="${KA//A/B}"; KC="${KA//A/C}"
 P=$("$NK" --json peer add smoke-all --all --pubkey "$KA" --out /tmp/smoke-all.conf)

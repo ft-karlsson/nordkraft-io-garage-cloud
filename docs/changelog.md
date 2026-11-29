@@ -4,6 +4,42 @@
 
 ---
 
+## November 2026 — v0.3.59
+
+**Persistence kan slås til bagefter**
+
+En container deployet uden `--persistence` kan nu få en volume med `storage.persistence` i
+specen og `nordkraft upgrade`; før blev feltet ignoreret, og containeren kom tilbage uden
+volume. Lå der allerede data på stien, fordi billedet selv havde erklæret den som `VOLUME`,
+følger de med over. `nordkraft diff` viser nu også ændringer i `storage.*`, så en større
+`volume_size` alene er nok til en `upgrade`. Persistence kan ikke slås fra med `upgrade` –
+volumen rummer containerens data. Se
+[storage-guiden](guides/storage.md#slå-persistence-til-senere).
+
+Stier, et billede erklærer som `VOLUME`, fik indtil nu en anonym volume fra runtimen på nodens
+disk, uden for både volume-grænsen og containerens eget filsystem, og hver `upgrade` efterlod
+en. Nu er de et tmpfs inden for containerens hukommelsesgrænse, medmindre `--volume-path`
+peger på dem. `nordkraft container inspect` meldte desuden persistence for alle containere;
+nu kun for dem med en volume.
+
+To småting i CLI'en: `nordkraft deploy --json` gemte ingen `.nk`-spec, så en `spec-set` bagefter
+fandt ingen (det ramte MCP-serveren, som altid bruger `--json`). Og `nordkraft init` tog
+containerens `HOSTNAME` med i specen, så `diff` viste en ændring efter hver `upgrade`.
+
+---
+
+## November 2026 — v0.3.58
+
+**En node loves ikke mere disk, end den har**
+
+Noderne melder nu deres diskplads til controlleren, og en deploy lander kun på en node med
+plads til den: summen af volumenstørrelser på noden plus den nye volume skal holde sig inden
+for disken, og der skal være plads til containerens eget filsystem. Er der ingen node med
+plads, afvises deployet med en linje per node om hvorfor, i stedet for at fejle senere på
+noden. Det samme tjek gælder, når en volume gøres større med `nordkraft upgrade`.
+
+---
+
 ## November 2026 — v0.3.57
 
 **Containerens eget filsystem har også en grænse**

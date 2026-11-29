@@ -62,6 +62,84 @@ async fn write_pull_credentials(
     Ok(dir)
 }
 
+/// The one line of a nerdctl failure that says why: nerdctl dumps progress
+/// bars and ANSI codes around it.
+fn clean_runtime_error(stderr: &str) -> String {
+    stderr
+        .lines()
+        .rfind(|l| l.contains("level=fatal") || l.contains("level=error") || l.contains("FATA"))
+        .map(|l| {
+            // Strip nerdctl log prefix: time="..." level=fatal msg="..."
+            if let Some(msg_start) = l.find("msg=\"") {
+                let msg = &l[msg_start + 5..];
+                msg.trim_end_matches('"').to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .unwrap_or_else(|| {
+            let first = stderr
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("Unknown error");
+            first.chars().take(200).collect()
+        })
+}
+
+/// One mount of a container, as `nerdctl inspect` reports it.
+#[derive(Debug, Clone, serde::Deserialize)]
+struct MountPoint {
+    #[serde(rename = "Type")]
+    kind: String,
+    #[serde(rename = "Source")]
+    source: String,
+    #[serde(rename = "Destination")]
+    destination: String,
+}
+
+/// A container path without its trailing slash (`/data/` and `/data` are one path).
+fn norm_path(path: &str) -> String {
+    let trimmed = path.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// The host directory of the anonymous volume mounted at `dest`, if there is one.
+fn anonymous_volume_source(mounts: &[MountPoint], dest: &str) -> Option<String> {
+    let dest = norm_path(dest);
+    mounts
+        .iter()
+        .find(|m| m.kind == "volume" && norm_path(&m.destination) == dest)
+        .map(|m| m.source.clone())
+}
+
+async fn dir_is_empty(path: &str) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    let mut rd = tokio::fs::read_dir(path).await?;
+    Ok(rd.next_entry().await?.is_none())
+}
+
+/// Copy everything under `src` into `dst`, owners and modes included: the
+/// image volume belongs to whatever user the image runs as.
+async fn copy_tree(src: &str, dst: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let out = tokio::process::Command::new("cp")
+        .args(["-a", &format!("{}/.", src.trim_end_matches('/')), dst])
+        .output()
+        .await?;
+    if !out.status.success() {
+        return Err(format!(
+            "copying {} into {}: {}",
+            src,
+            dst,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// OCI architecture name for a Rust `target_arch`.
 fn oci_arch(rust_arch: &str) -> &str {
     match rust_arch {
@@ -503,6 +581,9 @@ impl ContainerManager {
             "NET_BIND_SERVICE".to_string(),
         ]);
 
+        // Paths that get a mount of their own; image VOLUMEs skip these.
+        let mut mounted_paths: Vec<String> = Vec::new();
+
         // Read-only filesystem unless persistence enabled
         if !enable_persistence {
             args.extend_from_slice(&[
@@ -511,6 +592,7 @@ impl ContainerManager {
                 "--tmpfs".to_string(),
                 "/var/tmp:rw,noexec,nosuid,size=100m".to_string(),
             ]);
+            mounted_paths.extend(["/tmp".to_string(), "/var/tmp".to_string()]);
         }
 
         // Resource limits
@@ -574,6 +656,7 @@ impl ContainerManager {
                     let mount_args =
                         self.get_volume_mount_args(&host_volume_path, container_mount_path, false);
                     args.extend(mount_args);
+                    mounted_paths.push(container_mount_path.to_string());
 
                     if self.use_kata {
                         info!(
@@ -596,24 +679,13 @@ impl ContainerManager {
 
         // Image
         // Detect private/insecure registries (IP-based, not docker.io/ghcr.io)
-        if !image.starts_with("docker.io/")
+        let insecure_registry = !image.starts_with("docker.io/")
             && !image.starts_with("ghcr.io/")
             && !image.starts_with("registry.k8s.io/")
             && image.contains(':')
             && image.split('/').next().is_some_and(|host| {
                 host.contains(':') || host.parse::<std::net::Ipv4Addr>().is_ok()
-            })
-        {
-            args.push("--insecure-registry".to_string());
-        }
-        args.push(image.to_string());
-
-        // Optional command override
-        if let Some(cmd) = command {
-            args.extend(cmd);
-        }
-
-        debug!("Running: {} {}", self.runtime_binary, args.join(" "));
+            });
 
         emit(
             &event_tx,
@@ -633,6 +705,56 @@ impl ContainerManager {
             None => None,
         };
 
+        // The image is pulled before the run (`run` would do it itself) so
+        // that its VOLUME declarations can be read in time for the mounts.
+        if let Err(e) = self
+            .ensure_image(image, insecure_registry, pull_config_dir.as_deref())
+            .await
+        {
+            if let Some(dir) = &pull_config_dir {
+                let _ = tokio::fs::remove_dir_all(dir).await;
+            }
+            error!("Image pull failed for {}: {}", image, e);
+            emit(&event_tx, &container_name, "failed", &e.to_string(), false);
+            return Err(e);
+        }
+
+        // ========== IMAGE VOLUMES ==========
+        // A path the image declares as VOLUME would otherwise get an anonymous
+        // volume from the runtime: on the node disk, outside both quotas, and
+        // left behind on upgrade. Each one no mount above covers becomes a
+        // tmpfs instead, sized by the container's memory limit so it can never
+        // hold more than the container may have anyway.
+        let memory = memory_limit.clone().unwrap_or_else(|| "512m".to_string());
+        for path in self.image_volumes(image).await {
+            let path = norm_path(&path);
+            if mounted_paths.iter().any(|m| norm_path(m) == path) {
+                continue;
+            }
+            info!(
+                "📦 Image volume {} → tmpfs (size={}), no anonymous volume",
+                path, memory
+            );
+            args.extend([
+                "--tmpfs".to_string(),
+                format!("{path}:rw,nosuid,size={memory}"),
+            ]);
+        }
+
+        if insecure_registry {
+            args.push("--insecure-registry".to_string());
+        }
+        args.push(image.to_string());
+
+        // Optional command override
+        if let Some(cmd) = command {
+            args.extend(cmd);
+        }
+
+        debug!("Running: {} {}", self.runtime_binary, args.join(" "));
+
+        let mut cmd = tokio::process::Command::new(&self.runtime_binary);
+        cmd.args(&args);
         let mut cmd = tokio::process::Command::new(&self.runtime_binary);
         cmd.args(&args);
         if let Some(dir) = &pull_config_dir {
@@ -655,29 +777,8 @@ impl ContainerManager {
             let stderr = String::from_utf8_lossy(&output.stderr);
             error!("Container creation failed: {}", stderr);
 
-            // Extract clean error for events — nerdctl dumps progress bars + ANSI codes
-            let clean_error = stderr
-                .lines()
-                .rfind(|l| {
-                    l.contains("level=fatal") || l.contains("level=error") || l.contains("FATA")
-                })
-                .map(|l| {
-                    // Strip nerdctl log prefix: time="..." level=fatal msg="..."
-                    if let Some(msg_start) = l.find("msg=\"") {
-                        let msg = &l[msg_start + 5..];
-                        msg.trim_end_matches('"').to_string()
-                    } else {
-                        l.to_string()
-                    }
-                })
-                .unwrap_or_else(|| {
-                    // Fallback: first meaningful line, truncated
-                    let first = stderr
-                        .lines()
-                        .find(|l| !l.trim().is_empty())
-                        .unwrap_or("Unknown error");
-                    first.chars().take(200).collect()
-                });
+            // nerdctl dumps progress bars + ANSI codes; keep the one line that says why
+            let clean_error = clean_runtime_error(&stderr);
 
             emit(&event_tx, &container_name, "failed", &clean_error, false);
             return Err(stderr.into());
@@ -700,7 +801,7 @@ impl ContainerManager {
                 error!("{} ({})", msg, image);
                 emit(&event_tx, &container_name, "failed", &msg, false);
                 let _ = tokio::process::Command::new(&self.runtime_binary)
-                    .args(["rm", "-f", &container_name])
+                    .args(["rm", "-f", "-v", &container_name])
                     .output()
                     .await;
                 return Err(msg.into());
@@ -718,7 +819,7 @@ impl ContainerManager {
                 error!("Failed to get IPv4 from container: {}. Removing...", reason);
                 emit(&event_tx, &container_name, "failed", &reason, false);
                 let _ = tokio::process::Command::new(&self.runtime_binary)
-                    .args(["rm", "-f", &container_name])
+                    .args(["rm", "-f", "-v", &container_name])
                     .output()
                     .await;
                 return Err(reason.into());
@@ -744,7 +845,7 @@ impl ContainerManager {
                 false,
             );
             let _ = tokio::process::Command::new(&self.runtime_binary)
-                .args(["rm", "-f", &container_name])
+                .args(["rm", "-f", "-v", &container_name])
                 .output()
                 .await;
             return Err(format!(
@@ -807,6 +908,146 @@ impl ContainerManager {
 
         // Return (name, pod_id=None, ipv4, ports, ipv6)
         Ok((container_name, None, container_ip, final_ports, final_ipv6))
+    }
+
+    /// Pull `image` unless it is already here, with the global flags and
+    /// credentials the run uses.
+    async fn ensure_image(
+        &self,
+        image: &str,
+        insecure_registry: bool,
+        docker_config: Option<&std::path::Path>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let present = tokio::process::Command::new(&self.runtime_binary)
+            .args(["image", "inspect", "--format", "{{.ID}}", image])
+            .output()
+            .await
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if present {
+            return Ok(());
+        }
+        let mut args: Vec<String> = Vec::new();
+        if let Some(s) = &self.rootfs_snapshotter {
+            args.extend(["--snapshotter".to_string(), s.clone()]);
+        }
+        args.push("pull".to_string());
+        if insecure_registry {
+            args.push("--insecure-registry".to_string());
+        }
+        args.push(image.to_string());
+        let mut cmd = tokio::process::Command::new(&self.runtime_binary);
+        cmd.args(&args);
+        if let Some(dir) = docker_config {
+            cmd.env("DOCKER_CONFIG", dir);
+        }
+        let out = cmd.output().await?;
+        if !out.status.success() {
+            return Err(clean_runtime_error(&String::from_utf8_lossy(&out.stderr)).into());
+        }
+        Ok(())
+    }
+
+    /// Paths a local image declares as `VOLUME`, sorted.
+    async fn image_volumes(&self, image: &str) -> Vec<String> {
+        let out = tokio::process::Command::new(&self.runtime_binary)
+            .args([
+                "image",
+                "inspect",
+                "--format",
+                "{{json .Config.Volumes}}",
+                image,
+            ])
+            .output()
+            .await;
+        match out {
+            Ok(o) if o.status.success() => {
+                serde_json::from_slice::<Option<HashMap<String, serde_json::Value>>>(&o.stdout)
+                    .ok()
+                    .flatten()
+                    .map(|m| {
+                        let mut v: Vec<String> = m.into_keys().collect();
+                        v.sort();
+                        v
+                    })
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The mounts of a container as the runtime reports them.
+    async fn container_mounts(&self, container_name: &str) -> Vec<MountPoint> {
+        let out = tokio::process::Command::new(&self.runtime_binary)
+            .args(["inspect", "--format", "{{json .Mounts}}", container_name])
+            .output()
+            .await;
+        match out {
+            Ok(o) if o.status.success() => {
+                serde_json::from_slice::<Option<Vec<MountPoint>>>(&o.stdout)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Remove a container for an upgrade. Its managed volume is a bind mount
+    /// and stays on disk. When `next` turns persistence on and the old
+    /// container kept data in an anonymous volume at that path (an image
+    /// `VOLUME` the runtime filled in because nothing was mounted there), the
+    /// data is copied into the new managed volume first. Anonymous volumes go
+    /// with the container (`rm -v`): without that, every upgrade left one on
+    /// the node disk, outside every quota.
+    pub async fn retire_for_upgrade(
+        &self,
+        container_name: &str,
+        user_slot: Option<i32>,
+        next: &crate::models::ContainerConfig,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let mounts = self.container_mounts(container_name).await;
+        let mut remove_volumes = true;
+        if next.enable_persistence {
+            let dest = next.volume_path.as_deref().unwrap_or("/data");
+            if let Some(src) = anonymous_volume_source(&mounts, dest) {
+                let slot = user_slot.ok_or("user_slot required to adopt an image volume")?;
+                let size_mb = crate::services::volume_quota::parse_size_mb(&next.volume_size);
+                let host_path = self
+                    .persistence
+                    .create_container_volume(slot as u32, container_name, "data", size_mb)
+                    .await?;
+                if dir_is_empty(&host_path).await? {
+                    copy_tree(&src, &host_path).await?;
+                    info!(
+                        "📦 {}: data at {} carried from the image volume into {}",
+                        container_name, dest, host_path
+                    );
+                } else {
+                    warn!(
+                        "📦 {}: new volume {} already holds data; the image volume at {} ({}) is left in place",
+                        container_name, host_path, dest, src
+                    );
+                    remove_volumes = false;
+                }
+            }
+        }
+        let mut rm = vec!["rm", "-f"];
+        if remove_volumes {
+            rm.push("-v");
+        }
+        rm.push(container_name);
+        let out = tokio::process::Command::new(&self.runtime_binary)
+            .args(&rm)
+            .output()
+            .await?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if !stderr.contains("No such container") {
+                return Err(format!("rm {}: {}", container_name, stderr.trim()).into());
+            }
+        }
+        Ok(())
     }
 
     /// Build volume mount args
@@ -1229,7 +1470,7 @@ impl ContainerManager {
 
         // Remove container
         let output = tokio::process::Command::new(&self.runtime_binary)
-            .args(["rm", "-f", &container_name])
+            .args(["rm", "-f", "-v", &container_name])
             .output()
             .await?;
 
@@ -1310,7 +1551,7 @@ impl ContainerManager {
 
         for c in &containers {
             let output = tokio::process::Command::new(&self.runtime_binary)
-                .args(["rm", "-f", &c.name])
+                .args(["rm", "-f", "-v", &c.name])
                 .output()
                 .await?;
             if !output.status.success() {
@@ -1593,7 +1834,12 @@ impl ContainerManager {
             })
             .unwrap_or_default();
 
-        let persistence_enabled = !volume_mounts.is_empty();
+        // Only a bind mount is a managed volume. tmpfs mounts and the anonymous
+        // volumes the runtime makes for image VOLUMEs are not persistence — and
+        // used to make every container report it.
+        let persistence_enabled = c["Mounts"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|m| m["Type"] == "bind"));
 
         // Labels as HashMap
         let labels: std::collections::HashMap<String, String> = config["Labels"]
@@ -1977,5 +2223,60 @@ mod start_failure_tests {
             start_failure_message("", "\n \n"),
             "Container exited right after start with no output"
         );
+    }
+}
+
+#[cfg(test)]
+mod image_volume_tests {
+    use super::*;
+
+    fn mounts() -> Vec<MountPoint> {
+        serde_json::from_str(
+            r#"[{"Type":"tmpfs","Source":"tmpfs","Destination":"/tmp","Mode":"rw","RW":true,"Propagation":""},
+                {"Type":"volume","Name":"3465dc","Source":"/var/lib/nerdctl/1935db59/volumes/default/3465dc/_data","Destination":"/data","Mode":"","RW":true,"Propagation":""},
+                {"Type":"bind","Source":"/var/lib/nordkraft/users/1/volumes/app-x/data","Destination":"/rails/storage","Mode":"","RW":true,"Propagation":""}]"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn anonymous_volume_is_found_by_destination() {
+        let m = mounts();
+        assert_eq!(
+            anonymous_volume_source(&m, "/data/").as_deref(),
+            Some("/var/lib/nerdctl/1935db59/volumes/default/3465dc/_data")
+        );
+        // a bind mount is the managed volume, not an image volume
+        assert_eq!(anonymous_volume_source(&m, "/rails/storage"), None);
+        assert_eq!(anonymous_volume_source(&m, "/tmp"), None);
+        assert_eq!(anonymous_volume_source(&[], "/data"), None);
+    }
+
+    #[test]
+    fn null_mounts_parse_to_nothing() {
+        let m: Option<Vec<MountPoint>> = serde_json::from_str("null").unwrap();
+        assert!(m.is_none());
+    }
+
+    #[test]
+    fn paths_compare_without_trailing_slash() {
+        assert_eq!(norm_path("/data/"), "/data");
+        assert_eq!(norm_path("/data"), "/data");
+        assert_eq!(norm_path("/"), "/");
+        assert_eq!(
+            norm_path(" /var/lib/postgresql/data "),
+            "/var/lib/postgresql/data"
+        );
+    }
+
+    #[test]
+    fn runtime_error_is_one_line() {
+        let stderr = "\x1b[2Kpulling...\ntime=\"x\" level=fatal msg=\"failed to resolve image: not found\"\n";
+        assert_eq!(
+            clean_runtime_error(stderr),
+            "failed to resolve image: not found"
+        );
+        assert_eq!(clean_runtime_error("  \nsomething odd\n"), "something odd");
+        assert_eq!(clean_runtime_error(""), "Unknown error");
     }
 }

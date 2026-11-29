@@ -269,8 +269,98 @@ A node that runs gVisor instead of Kata does not need any of this: runsc has
 its own cap, `--overlay2=root:self,size=4g` in the shim's `runsc_config`,
 which limits every sandbox's writable layer the same way.
 
-## Out of scope
+## Placement
 
-Placement. Quotas cap each volume and each rootfs, but the scheduler does
-not yet check a node's free disk against what the containers it holds may
-use. That is a separate change on the controller.
+Quotas cap each volume and each rootfs; placement makes sure a node is never
+promised more than its disks hold.
+
+Every heartbeat from an agent carries the two filesystems that matter, total
+and available in MB: the one holding the volumes (`/var/lib/nordkraft`) and
+the one holding the containers' own filesystems (`/var/lib/containerd`). The
+controller keeps the latest report per node in memory
+(`services/node_capacity.rs`); `GET /api/nodes` shows it under `capacity`.
+
+Before a deploy the controller walks the garage's active nodes, least loaded
+first, and takes the first one with room (`services/placement.rs`):
+
+- **Volumes** count by allocation, not by use: the sum of `volume_size_mb`
+  of the containers on the node plus the new volume must stay within the
+  usable part of the disk (total minus the reserve). The quota makes the
+  allocation the real commitment. The disk must also actually have the
+  requested amount free, in case something outside the quotas has filled it.
+- **Rootfs**: the root disk must have the per-container cap
+  (`NODE_ROOTFS_SIZE_MB`, 4096, the nodes' erofs `default_size`) plus the
+  reserve free.
+- The reserve is `NODE_DISK_RESERVE_PERCENT` of each disk, 10 by default.
+
+When no node fits, the deploy is refused with one line per node saying why,
+e.g. `dellopt1: volumes: 92160 MB already allocated + 10240 MB requested >
+92160 MB usable of 102400 MB`. Growing a volume with `upgrade` goes through
+the same volume check on the node that holds it.
+
+A node that has sent no heartbeat since the controller started (or an older
+agent that reports no disks) is placed on blind, with a warning in the
+controller log: capacity data must never stop deploys by its absence.
+Containers of the dev node (controller and agent in one process, no
+heartbeat) are placed blind too.
+
+Live since 2026-11-29 (v0.3.58): dellopt1 reports about 100 GB volumes disk
+with 96 GB free and a 98 GB root disk with 43 GB free; a deploy right after
+the controller restart was placed with the numbers in hand, no warning.
+
+## Image volumes, and persistence turned on later
+
+An image's `VOLUME` directive made nerdctl create an anonymous volume for
+that path whenever the deploy did not bind-mount it: a directory under
+`/var/lib/nerdctl/<ns>/volumes/default/<id>/_data` on the node's root disk,
+outside both the volume quota and the rootfs cap. `rm -f` without `-v` left
+it behind on every upgrade and removal; dellopt1 had 26 orphaned ones on
+2026-11-29, none referenced by a container.
+
+Since v0.3.59 the agent pulls the image before the run (`run` would have
+done it itself), reads `Config.Volumes`, and gives every declared path that
+no mount covers a tmpfs sized by the container's memory limit
+(`--tmpfs <path>:rw,nosuid,size=<memory>`). tmpfs pages are charged to the
+container's memory cgroup, so the container can never hold more than its own
+limit, and the contents go with each start, like `/tmp`. The managed volume
+(a bind mount) covers its own path; `/tmp` and `/var/tmp` keep their tmpfs.
+Every `rm` now carries `-v`, which removes anonymous volumes only — named
+volumes and bind mounts are untouched, and the platform uses neither.
+
+`PUT /containers/<name>/upgrade` takes `enable_persistence`. Off → on: the
+route defaults `volume_path` to `/data`, checks the plan quota and the node
+(`room_for_growth`) for the extra volume space, and the agent — before `rm`
+— copies an anonymous volume at that path, if the old container has one,
+into the new managed volume with `cp -a`, so owners and modes follow. On →
+off is refused: the volume holds the tenant's data. The CLI diff compares
+`storage.*` too, so a changed `volume_size` alone is an upgrade; it used to
+say "already up to date".
+
+The agent's inspect reported `persistence_enabled: true` for every
+container, because the `/tmp` tmpfs mounts counted; it now means "has a bind
+mount".
+
+Housekeeping on a node that ran older agents: `nerdctl volume ls` lists the
+orphans, `nerdctl volume prune -f` removes every volume no container
+references.
+
+Verified 2026-11-29 on the dev node (OrbStack VM, nerdctl 2.4.2): the smoke
+test's step 4c turns persistence on for a running nginx through the API,
+sees the bind mount and the 256 MB size in inspect, has the data survive a
+second upgrade, gets the off-switch refused, and finds `registry:3`'s
+`/var/lib/registry` as a tmpfs with no anonymous volume. By hand: a
+container recreated with `-v /data` (an anonymous volume holding one file)
+upgraded to persistence came back with the file on the managed volume and
+`nerdctl volume ls` empty.
+
+Deployed to production 2026-11-29 16:31 UTC (dellopt1 agent, then the
+controller; pg_dumpall taken first). Checked there with the 0.3.59 CLI:
+inspect now reports persistence only for the five containers with a bind
+mount (all ten said `true` before); a fresh nginx without persistence got a
+volume through `spec-set storage.persistence true` + `diff` + `upgrade`
+(bind mount at /data, 256 MB enforced), a `volume_size` change alone was a
+diff and an upgrade with the data kept, turning persistence off was refused
+with the container still running, `registry:3` came up with
+`/var/lib/registry` as a 512 MB tmpfs and no new entry in `nerdctl volume
+ls`, and removing both left the count at 26 and no managed volume dir
+behind.

@@ -786,63 +786,44 @@ pub async fn get_user_garage_subnet(
 }
 
 /// Select best hardware node in garage
-pub async fn select_garage_hardware_node(
+/// Active nodes of a garage that match the hardware and architecture asked
+/// for, least loaded first. The placement (services/placement.rs) walks them
+/// and takes the first with room on its disks.
+pub async fn candidate_nodes(
     pool: &PgPool,
     garage_id: &str,
     hardware_preference: &Option<String>,
     architecture: &Option<String>,
-) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let node_id = match (hardware_preference, architecture) {
-        (Some(hw), Some(arch)) => {
-            sqlx::query_scalar::<_, String>(
-                "SELECT node_id FROM nodes 
-                 WHERE garage_id = $1 AND status = 'active' 
-                 AND hardware_type = $2 AND architecture = $3
-                 ORDER BY current_users ASC LIMIT 1",
-            )
-            .bind(garage_id)
-            .bind(hw)
-            .bind(arch)
-            .fetch_optional(pool)
-            .await?
-        }
-        (Some(hw), None) => {
-            sqlx::query_scalar::<_, String>(
-                "SELECT node_id FROM nodes 
-                 WHERE garage_id = $1 AND status = 'active' 
-                 AND hardware_type = $2
-                 ORDER BY current_users ASC LIMIT 1",
-            )
-            .bind(garage_id)
-            .bind(hw)
-            .fetch_optional(pool)
-            .await?
-        }
-        (None, Some(arch)) => {
-            sqlx::query_scalar::<_, String>(
-                "SELECT node_id FROM nodes 
-                 WHERE garage_id = $1 AND status = 'active' 
-                 AND architecture = $2
-                 ORDER BY current_users ASC LIMIT 1",
-            )
-            .bind(garage_id)
-            .bind(arch)
-            .fetch_optional(pool)
-            .await?
-        }
-        (None, None) => {
-            sqlx::query_scalar::<_, String>(
-                "SELECT node_id FROM nodes 
-                 WHERE garage_id = $1 AND status = 'active'
-                 ORDER BY current_users ASC LIMIT 1",
-            )
-            .bind(garage_id)
-            .fetch_optional(pool)
-            .await?
-        }
-    };
+) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
+    let rows = sqlx::query_scalar::<_, String>(
+        "SELECT node_id FROM nodes
+         WHERE garage_id = $1 AND status = 'active'
+           AND ($2::text IS NULL OR hardware_type = $2)
+           AND ($3::text IS NULL OR architecture = $3)
+         ORDER BY current_users ASC, node_id ASC",
+    )
+    .bind(garage_id)
+    .bind(hardware_preference.as_deref())
+    .bind(architecture.as_deref())
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
 
-    node_id.ok_or_else(|| "No suitable node found in garage".into())
+/// Sum of the volume sizes promised to containers on a node, in MB. Quotas
+/// make this the node's real commitment, whatever is written today.
+pub async fn allocated_volume_mb(
+    pool: &PgPool,
+    node_id: &str,
+) -> Result<u64, Box<dyn std::error::Error + Send + Sync>> {
+    let sum: Option<i64> = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(volume_size_mb), 0)::int8 FROM containers
+         WHERE node_id = $1 AND status <> 'deleted'",
+    )
+    .bind(node_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(u64::try_from(sum.unwrap_or(0)).unwrap_or(0))
 }
 
 /// Track container deployment in database
@@ -1402,7 +1383,9 @@ pub async fn check_plan_quota(
     let new_total_memory = usage.total_memory_mb + req_memory_mb;
     let new_total_disk = usage.total_disk_mb + req_disk_mb;
 
-    if new_total_cpu > plan.max_vcpus {
+    // Each axis is checked only when something is asked for on it: an
+    // upgrade that adds disk alone must not fail on memory already in use.
+    if requested_cpu > 0.0 && new_total_cpu > plan.max_vcpus {
         return Ok(QuotaCheckResult {
             allowed: false,
             reason: Some(format!(
@@ -1414,7 +1397,7 @@ pub async fn check_plan_quota(
         });
     }
 
-    if new_total_memory > plan.max_memory_mb {
+    if req_memory_mb > 0 && new_total_memory > plan.max_memory_mb {
         return Ok(QuotaCheckResult {
             allowed: false,
             reason: Some(format!(
@@ -1426,7 +1409,7 @@ pub async fn check_plan_quota(
         });
     }
 
-    if new_total_disk > plan.max_storage_mb {
+    if req_disk_mb > 0 && new_total_disk > plan.max_storage_mb {
         return Ok(QuotaCheckResult {
             allowed: false,
             reason: Some(format!(
@@ -1599,7 +1582,11 @@ pub fn merge_upgrade(base: &ContainerConfig, upgrade: &UpgradeRequest) -> Contai
             .memory_limit
             .clone()
             .unwrap_or_else(|| base.memory_limit.clone()),
-        enable_persistence: base.enable_persistence, // never changes on upgrade
+        // Off → on is an upgrade like any other (the node carries the data
+        // over); on → off is refused by the route, since the volume holds data.
+        enable_persistence: upgrade
+            .enable_persistence
+            .unwrap_or(base.enable_persistence),
         volume_path: if upgrade.volume_path.is_some() {
             upgrade.volume_path.clone()
         } else {

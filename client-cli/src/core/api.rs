@@ -381,6 +381,10 @@ pub(crate) struct CliUpgradeRequest {
     pub(crate) cpu_limit: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) memory_limit: Option<String>,
+    /// storage.persistence from the spec. Off → on gives the container a
+    /// volume; on → off is refused by the controller (the volume holds data).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) enable_persistence: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) volume_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
