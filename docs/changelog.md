@@ -4,6 +4,23 @@
 
 ---
 
+## November 2026 — v0.3.60
+
+**Energi: små tal, dansk tid, et regnskab per node**
+
+`nordkraft energy` viser decimaler under 10 Wh og 10 g, så en container på en halv watt ikke
+står som "0", og timebjælkerne vises i dansk tid i stedet for UTC. Forklaringen under tallene
+er skrevet om i almindelige ord. Platformen gemmer nu sit eget time-regnskab per node
+(`node_energy_hourly`), uafhængigt af kundekonti: 24 rækker per node per døgn, som bliver
+stående når konti kommer og går.
+
+`nordkraft nodes` og `/api/nodes` svarer nu ud fra nodetabellen med online/offline fra
+agenternes heartbeats og CPU-målinger de seneste 3 minutter, så en node med nedlagt agent
+står som offline i stedet for at forsvinde fra listen. Hver node har fået navn, sted, garage,
+prisområde og tidspunktet for seneste måleraflæsning med i svaret.
+
+---
+
 ## November 2026 — v0.3.59
 
 **Persistence kan slås til bagefter**

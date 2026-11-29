@@ -1,4 +1,5 @@
 // routes/nodes.rs - Node management routes
+use crate::config::OperationMode;
 use crate::controller::OrchestratorService;
 use crate::models::NodeInfo;
 use crate::services::energy::collector::EnergyCollector;
@@ -58,6 +59,10 @@ pub async fn list_nodes(
     let now = Utc::now();
     let fresh =
         |t: Option<&DateTime<Utc>>| t.is_some_and(|t| now - *t < Duration::seconds(ONLINE_WITHIN));
+    // A hybrid node is the process answering this request: online by definition,
+    // heartbeats or not (a dev node has no NATS to hear itself on).
+    let local_node =
+        matches!(orchestrator.mode, OperationMode::Hybrid).then_some(orchestrator.node_id.as_str());
     let nodes: Vec<serde_json::Value> = rows
         .iter()
         .map(|r| {
@@ -66,7 +71,8 @@ pub async fn list_nodes(
             let heartbeat = mem.map(|n| n.last_heartbeat);
             let cpu = cpu_seen.get(&id).copied();
             let last_seen = [heartbeat, cpu].into_iter().flatten().max();
-            let online = fresh(heartbeat.as_ref()) || fresh(cpu.as_ref());
+            let online =
+                local_node == Some(id.as_str()) || fresh(heartbeat.as_ref()) || fresh(cpu.as_ref());
             serde_json::json!({
                 "id": id,
                 "address": mem.map(|n| n.address.clone()).unwrap_or_default(),
