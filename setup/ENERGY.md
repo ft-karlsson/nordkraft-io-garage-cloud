@@ -208,6 +208,14 @@ time since the previous one, capped at 150 s (a longer gap is a missing
 minute, not a longer minute). `unpriced` counts readings that had no grid
 value; their Wh are in `wh`, their CO₂ is not in `co2_g`.
 
+A controller that ran without the rollup for a while (it happened between
+2026-11-07 and 2026-11-29, when a deploy from another branch replaced the
+build) leaves a hole the tick never fills, because it only looks 26 hours
+back. While the readings for those hours are still in `node_power_samples`
+(30 days), the same statement fills the hole: run `NODE_HOURLY_ROLLUP_SQL`
+from `services/energy/store.rs` by hand with both intervals widened to
+`'30 days'`. It upserts, so running it twice is harmless.
+
 The sum of the customers' attributed rows is always at or below this number:
 containers the controller does not know take part in the split but get no
 row, and a minute without a fresh reading gets none either. Report the
