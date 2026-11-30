@@ -214,7 +214,10 @@ build) leaves a hole the tick never fills, because it only looks 26 hours
 back. While the readings for those hours are still in `node_power_samples`
 (30 days), the same statement fills the hole: run `NODE_HOURLY_ROLLUP_SQL`
 from `services/energy/store.rs` by hand with both intervals widened to
-`'30 days'`. It upserts, so running it twice is harmless.
+`'30 days'`. It upserts, so running it twice is harmless. Done that way on
+2026-11-30 06:00 UTC: one statement, 630 rows, the table is continuous from
+2026-11-03 23:00 UTC except 2026-11-04 04:00, an hour with no readings at all
+(the meter daemon was down 03:12–05:57 that morning).
 
 The sum of the customers' attributed rows is always at or below this number:
 containers the controller does not know take part in the split but get no
