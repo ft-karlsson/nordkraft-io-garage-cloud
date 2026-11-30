@@ -1129,7 +1129,7 @@ impl ContainerManager {
         &self,
         owner_pubkey: &str,
     ) -> Result<Vec<ContainerInfo>, Box<dyn std::error::Error + Send + Sync>> {
-        info!("📋 Listing containers for owner: {}", owner_pubkey);
+        debug!("Listing containers for owner: {}", owner_pubkey);
 
         let output = tokio::process::Command::new(&self.runtime_binary)
             .args([
@@ -1264,7 +1264,7 @@ impl ContainerManager {
             c.volume = volumes.remove(&c.name);
         }
 
-        info!("Found {} containers", containers.len());
+        debug!("Found {} containers", containers.len());
         Ok(containers)
     }
 
@@ -2019,7 +2019,7 @@ pub fn validate_kata_volume_support() -> (bool, Vec<String>) {
                 .to_string(),
         );
     } else {
-        info!("✅ virtiofsd binary: {:?}", virtiofsd_path.as_ref());
+        debug!("virtiofsd binary: {:?}", virtiofsd_path.as_ref());
     }
 
     let kata_config = find_kata_config();
@@ -2028,14 +2028,14 @@ pub fn validate_kata_volume_support() -> (bool, Vec<String>) {
             "❌ Kata configuration.toml NOT FOUND - is kata-containers installed?".to_string(),
         );
     } else {
-        info!("✅ Kata config: {:?}", kata_config.as_ref());
+        debug!("Kata config: {:?}", kata_config.as_ref());
     }
 
     let (virtiofs_configured, shared_fs, daemon_path) = check_kata_virtiofs_config();
 
     match shared_fs.as_deref() {
         Some("virtio-fs") => {
-            info!("✅ Kata shared_fs = virtio-fs");
+            debug!("Kata shared_fs = virtio-fs");
         }
         Some("virtio-9p") => {
             issues.push(
@@ -2055,7 +2055,7 @@ pub fn validate_kata_volume_support() -> (bool, Vec<String>) {
 
     if let Some(daemon) = daemon_path {
         if std::path::Path::new(&daemon).exists() {
-            info!("✅ Kata virtio_fs_daemon: {}", daemon);
+            debug!("Kata virtio_fs_daemon: {}", daemon);
         } else {
             issues.push(format!(
                 "❌ Kata virtio_fs_daemon path '{}' does not exist!",
@@ -2068,7 +2068,7 @@ pub fn validate_kata_volume_support() -> (bool, Vec<String>) {
     if std::path::Path::new(containerd_config).exists() {
         if let Ok(content) = std::fs::read_to_string(containerd_config) {
             if content.contains("kata") || content.contains("io.containerd.kata") {
-                info!("✅ containerd config references Kata");
+                debug!("containerd config references Kata");
             } else {
                 issues.push(
                     "⚠️ containerd config.toml doesn't mention Kata - may not be registered"

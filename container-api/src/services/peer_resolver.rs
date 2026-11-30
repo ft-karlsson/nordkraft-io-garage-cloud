@@ -266,8 +266,8 @@ pub async fn resolve_peer(
     // Production: look up in the peer cache
     match peer_cache.resolve(client_ip).await {
         Some(peer) => {
-            info!(
-                "✅ Resolved {} → public key {}...",
+            debug!(
+                "Resolved {} → public key {}...",
                 client_ip,
                 &peer.public_key[..20.min(peer.public_key.len())]
             );

@@ -435,8 +435,8 @@ impl MacvlanManager {
             }
         }
 
-        info!(
-            "✅ VPN route: {} via {}",
+        debug!(
+            "VPN route: {} via {}",
             self.config.vpn_network, self.config.controller_ip
         );
         Ok(())
@@ -519,8 +519,8 @@ impl MacvlanManager {
             let gateway_ip = self.gateway_ip_for_slot(slot);
             let subnet = self.subnet_for_slot(slot);
 
-            info!(
-                "🔧 Recovering tenant-{}: shim={}, subnet={}",
+            debug!(
+                "Recovering tenant-{}: shim={}, subnet={}",
                 slot, shim_name, subnet
             );
 
@@ -536,7 +536,7 @@ impl MacvlanManager {
             }
 
             recovered += 1;
-            info!("✅ Recovered tenant-{} shim + route", slot);
+            debug!("Recovered tenant-{} shim + route", slot);
         }
 
         // Always ensure VPN return route
@@ -682,7 +682,10 @@ impl MacvlanManager {
             .await?;
 
         if link.status.success() {
-            info!("✅ Parent interface '{}'", self.config.parent_interface);
+            debug!(
+                "Parent interface '{}' present",
+                self.config.parent_interface
+            );
         } else {
             error!(
                 "❌ Parent interface '{}' not found!",
@@ -707,7 +710,7 @@ impl MacvlanManager {
 
             if has_legacy && !has_tenant_1 {
                 found_tenants += 1;
-                info!("✅ Network 'nk-macvlan' (legacy tenant-1)");
+                debug!("Network 'nk-macvlan' (legacy tenant-1)");
 
                 let shim = Command::new("ip")
                     .args(["addr", "show", "macvlan-shim"])
@@ -717,7 +720,7 @@ impl MacvlanManager {
                 if shim.status.success() {
                     let shim_out = String::from_utf8_lossy(&shim.stdout);
                     if shim_out.contains("172.21.0.1") {
-                        info!("✅ Shim 'macvlan-shim' = 172.21.0.1 (legacy)");
+                        debug!("Shim 'macvlan-shim' = 172.21.0.1 (legacy)");
                     } else {
                         warn!("⚠️ Shim 'macvlan-shim' exists but wrong IP");
                         all_ok = false;
@@ -734,7 +737,7 @@ impl MacvlanManager {
 
                 let route_out = String::from_utf8_lossy(&route.stdout);
                 if route_out.contains("macvlan-shim") {
-                    info!("✅ Route: 172.21.1.0/24 dev macvlan-shim (legacy)");
+                    debug!("Route: 172.21.1.0/24 dev macvlan-shim (legacy)");
                 } else {
                     warn!("⚠️ Route missing: 172.21.1.0/24 dev macvlan-shim (legacy)");
                     all_ok = false;
@@ -762,7 +765,7 @@ impl MacvlanManager {
                 let subnet = self.subnet_for_slot(slot);
 
                 // Check network
-                info!("✅ Network '{}'", name);
+                debug!("Network '{}'", name);
 
                 // Check shim
                 let shim = Command::new("ip")
@@ -773,7 +776,7 @@ impl MacvlanManager {
                 if shim.status.success() {
                     let shim_out = String::from_utf8_lossy(&shim.stdout);
                     if shim_out.contains(&gateway_ip) {
-                        info!("✅ Shim '{}' = {}", shim_name, gateway_ip);
+                        debug!("Shim '{}' = {}", shim_name, gateway_ip);
                     } else {
                         warn!("⚠️ Shim '{}' exists but wrong IP", shim_name);
                         all_ok = false;
@@ -791,7 +794,7 @@ impl MacvlanManager {
 
                 let route_out = String::from_utf8_lossy(&route.stdout);
                 if route_out.contains(&shim_name) {
-                    info!("✅ Route: {} dev {}", subnet, shim_name);
+                    debug!("Route: {} dev {}", subnet, shim_name);
                 } else {
                     warn!("⚠️ Route missing: {} dev {}", subnet, shim_name);
                     all_ok = false;
@@ -811,8 +814,8 @@ impl MacvlanManager {
 
         let vpn_stdout = String::from_utf8_lossy(&vpn.stdout);
         if vpn_stdout.contains(&self.config.controller_ip) {
-            info!(
-                "✅ VPN route: {} via {}",
+            debug!(
+                "VPN route: {} via {}",
                 self.config.vpn_network, self.config.controller_ip
             );
         } else {

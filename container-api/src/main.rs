@@ -834,7 +834,23 @@ async fn rocket() -> _ {
         config::apply_dev_preset();
     }
 
-    tracing_subscriber::fmt::init();
+    // RUST_LOG as usual, with two crates quieter unless RUST_LOG names them:
+    // Rocket's per-request lines ("GET /api/nodes:", "Matched:", "Outcome:",
+    // "Response succeeded") are info in Rocket, and sqlx reports every
+    // "relation already exists, skipping" notice from the IF NOT EXISTS
+    // migrations as info at each start.
+    let mut filter = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".to_string());
+    for (krate, directive) in [
+        ("rocket", "rocket=warn"),
+        ("sqlx", "sqlx::postgres::notice=warn"),
+    ] {
+        if !filter.contains(krate) {
+            filter = format!("{filter},{directive}");
+        }
+    }
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+        .init();
 
     let config = config::init_config();
     let dev = config.dev_mode;
@@ -915,12 +931,14 @@ async fn rocket() -> _ {
 
     // =========================================================
     // EMBEDDED PEER CACHE - replaces the separate auth-api
-    // Calls `sudo wg show wg0` every 5 seconds to build
-    // VPN IP → WireGuard public key mapping in-process.
+    // Calls `sudo wg show wg0` every 30 seconds to build the
+    // VPN IP → WireGuard public key mapping in-process. Only where
+    // customers are authenticated: an agent has no wg interface (and
+    // no `wg`), so the refresh would just fail every 30 seconds.
     // =========================================================
     let wg_interface = std::env::var("WG_INTERFACE").unwrap_or_else(|_| "wg0".to_string());
     let peer_cache = PeerCache::new(&wg_interface);
-    if !dev {
+    if !dev && !matches!(config.mode, config::OperationMode::Agent) {
         peer_cache.start().await;
     }
 
