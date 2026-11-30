@@ -423,6 +423,8 @@ BIND_PORT=${API_PORT}
 DATABASE_URL=${DATABASE_URL}
 BRIDGE_PUBLISH_ADDR=${DEV_BIND}
 $($IN_ORBSTACK && echo "PUBLIC_HOST=$(hostname).orb.local" || echo "# PUBLIC_HOST=<hostname or IP to print in URLs>")
+# info: what changed. debug: every request, peer lookup and start-up check too.
+# Rocket's own per-request lines stay off unless this names rocket (info,rocket=info).
 RUST_LOG=info
 EOF
     EXEC="/usr/local/bin/nordkraft-node --dev"
@@ -453,6 +455,8 @@ QUOTA_ENFORCED=false
 VOLUME_QUOTA=auto
 # Fixed-size writable layer per container via the EROFS snapshotter (erofs | empty = unlimited)
 ROOTFS_SNAPSHOTTER=erofs
+# info: what changed. debug: every request, peer lookup and start-up check too.
+# Rocket's own per-request lines stay off unless this names rocket (info,rocket=info).
 RUST_LOG=info
 EOF
     EXEC="/usr/local/bin/nordkraft-node"
@@ -478,6 +482,8 @@ USE_KATA=$($KATA && echo true || echo false)
 VOLUME_QUOTA=auto
 # Fixed-size writable layer per container via the EROFS snapshotter (erofs | empty = unlimited)
 ROOTFS_SNAPSHOTTER=erofs
+# info: what changed. debug: every request, peer lookup and start-up check too.
+# Rocket's own per-request lines stay off unless this names rocket (info,rocket=info).
 RUST_LOG=info
 EOF
     EXEC="/usr/local/bin/nordkraft-node"

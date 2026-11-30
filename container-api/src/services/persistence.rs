@@ -15,7 +15,7 @@ use std::process::Command;
 use std::sync::Arc;
 use tokio::fs;
 use tokio::sync::OnceCell;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 #[derive(Clone)]
 pub struct PersistenceManager {
@@ -31,10 +31,12 @@ impl PersistenceManager {
         // Always use the production path when running as root
         let base_path = PathBuf::from("/var/lib/nordkraft");
 
-        // Create base directory if it doesn't exist
+        // Create base directory if it doesn't exist. The controller never
+        // uses it (and cannot create it as an unprivileged user); on an agent
+        // a real failure surfaces at the first volume create.
         if !base_path.exists() {
             if let Err(e) = std::fs::create_dir_all(&base_path) {
-                warn!(
+                debug!(
                     "Could not create base directory {}: {}",
                     base_path.display(),
                     e

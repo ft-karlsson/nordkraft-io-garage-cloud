@@ -701,9 +701,14 @@ pub async fn wg_remove_peer(wg_interface: &str, key: &str) -> Result<(), BoxErro
 
 /// `ip` needs root; the route manager reads ROUTE_USE_SUDO for the same reason.
 fn ip_cmd(args: &[&str]) -> Command {
-    let use_sudo = std::env::var("ROUTE_USE_SUDO")
-        .map(|v| v == "true" || v == "1")
-        .unwrap_or(false);
+    // `ip ... show` reads the tables any user can read; only changes need
+    // root. Keeping sudo off the reads also keeps its audit line (one per
+    // call) out of the journal every five minutes.
+    let read_only = args.get(1) == Some(&"show");
+    let use_sudo = !read_only
+        && std::env::var("ROUTE_USE_SUDO")
+            .map(|v| v == "true" || v == "1")
+            .unwrap_or(false);
     if use_sudo {
         let mut c = Command::new("sudo");
         c.arg("ip").args(args);

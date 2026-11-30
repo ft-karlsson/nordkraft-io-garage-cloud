@@ -10,7 +10,7 @@
 use rocket::http::Status;
 use rocket::request::{self, FromRequest, Outcome, Request};
 use sqlx::PgPool;
-use tracing::{error, info};
+use tracing::{debug, error};
 
 use crate::models::User;
 use crate::services::peer_resolver;
@@ -123,7 +123,7 @@ impl<'r> FromRequest<'r> for AuthenticatedUser {
         // Production: resolve via embedded peer cache (no external service)
         match resolve_user_from_ip(&client_ip, app_state, pool).await {
             Some(user) => {
-                info!("✅ Socket IP {} → User {}", client_ip, user.email);
+                debug!("Socket IP {} → user {}", client_ip, user.id);
                 Outcome::Success(AuthenticatedUser(user))
             }
             None => {
@@ -142,10 +142,7 @@ async fn resolve_user_from_ip(
     app_state: &AppState,
     pool: &PgPool,
 ) -> Option<User> {
-    info!(
-        "🔍 Resolving socket IP {} via embedded peer cache",
-        client_ip
-    );
+    debug!("Resolving socket IP {} via embedded peer cache", client_ip);
 
     // Use embedded peer cache to map IP → WireGuard public key
     // No HTTP call to a separate service - it's all in-process now
@@ -158,8 +155,8 @@ async fn resolve_user_from_ip(
     .await
     {
         Ok(info) => {
-            info!(
-                "✅ Peer cache: {} → public key {}...",
+            debug!(
+                "Peer cache: {} → public key {}...",
                 client_ip,
                 &info.public_key[..20.min(info.public_key.len())]
             );
