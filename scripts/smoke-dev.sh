@@ -315,12 +315,48 @@ P=$("$NK" --json peer set smoke-one --all)
 rm -f /tmp/smoke-all.conf /tmp/smoke-one.conf
 
 # =============================================================================
+step "4e · public ports (rows + CLI; dev mode has a simulated edge, so nothing is opened)"
+E=$("$NK" --json expose add "$N1" --port 80 2>&1 || true)
+grep -qi 'who may connect' <<<"$E" && ok "expose without --allow refused" || fail "allowlist not required" "$E"
+E=$("$NK" --json expose add "$N1" --port 80 --allow 192.168.1.10 2>&1 || true)
+grep -qi 'private or reserved' <<<"$E" && ok "private address refused" || fail "private allow accepted" "$E"
+E=$("$NK" --json expose add does-not-exist --port 80 --allow 203.0.113.7 2>&1 || true)
+grep -qi 'not found' <<<"$E" && ok "unknown container refused" || fail "target validation" "$E"
+X=$("$NK" --json expose add "$N1" --port 80 --allow 203.0.113.7,198.51.100.9/24 --ttl 1h)
+jq -e '.status == "exposed" and .simulated == true and .exposure.mode == "port" and .exposure.status == "active"
+       and .exposure.public == false and .exposure.allow == ["198.51.100.0/24","203.0.113.7/32"]
+       and (.exposure.port >= 10000 and .exposure.port <= 10999) and .exposure.expires_at != null' <<<"$X" >/dev/null \
+  && ok "expose add → port mode, normalised allowlist, ttl" || fail "expose add" "$X"
+E=$("$NK" --json expose add "$N1" --port 80 --allow 203.0.113.7 2>&1 || true)
+grep -qi 'already exposed' <<<"$E" && ok "second exposure of the same port refused" || fail "duplicate exposure" "$E"
+E=$("$NK" --json expose add "$N1" --port 6379 --allow 203.0.113.7 2>&1 </dev/null || true)
+grep -qi 'confirmation' <<<"$E" && ok "risky port needs a confirmation" || fail "no confirmation asked" "$E"
+E=$("$NK" --json expose add "$N1" --port 443 --public 2>&1 </dev/null || true)
+grep -qi 'confirmation' <<<"$E" && ok "--public needs a confirmation" || fail "--public went through unasked" "$E"
+X=$("$NK" -y --json expose add "$N2" --port 443 --sni --name smoke-tls --public)
+jq -e '.exposure.mode == "sni" and .exposure.public == true and (.exposure.host | startswith("smoke-tls.tcp.")) and .exposure.port == 8443' <<<"$X" >/dev/null \
+  && ok "expose add --sni --public -y → hostname on the shared port" || fail "expose add --sni" "$X"
+X=$("$NK" --json expose allow "$N1" --add 8.8.8.8 --rm 203.0.113.7)
+jq -e '.status == "updated" and .exposure.allow == ["198.51.100.0/24","8.8.8.8/32"]' <<<"$X" >/dev/null \
+  && ok "expose allow --add --rm" || fail "expose allow" "$X"
+E=$("$NK" --json expose allow "$N1" --rm 8.8.8.8,198.51.100.0/24 2>&1 || true)
+grep -qi 'no address allowed' <<<"$E" && ok "allowlist can not be emptied" || fail "empty allowlist accepted" "$E"
+X=$("$NK" --json expose ls)
+jq -e '.count == 2 and .used == 2 and .limit >= 2' <<<"$X" >/dev/null && ok "expose ls shows 2" || fail "expose ls" "$X"
+E=$("$NK" --json ingress enable "$N1" -s smoke-tcp -p 80 -m tcp 2>&1 || true)
+grep -qi 'nordkraft expose' <<<"$E" && ok "ingress --mode tcp points at expose" || fail "tcp ingress" "$E"
+X=$("$NK" --json expose rm "$N1" --port 80)
+jq -e '.status == "closed" and (.closed|length) == 1' <<<"$X" >/dev/null && ok "expose rm" || fail "expose rm" "$X"
+
+# =============================================================================
 step "5 · rm --force is fast"
 S=$(date +%s)
 "$NK" -y rm --force "$N2" >/dev/null && ok "removed $N2" || fail "rm --force failed" ""
 D=$(( $(date +%s) - S ))
 [[ $D -lt 10 ]] && ok "rm --force took ${D}s" || fail "rm --force too slow" "${D}s"
 [[ "$(count)" == "1" ]] && ok "list shows 1" || fail "list count after rm" "$(count)"
+[[ "$("$NK" --json expose ls | jq '.count')" == "0" ]] && ok "the removed container's public port went with it" \
+  || fail "public port outlived its container" "$("$NK" --json expose ls)"
 
 # =============================================================================
 step "6 · reset wipes everything, node re-seeds"

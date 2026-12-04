@@ -209,7 +209,7 @@ garage = "ry"
 ```
 nordkraft ingress enable CONTAINER -s SUBDOMAIN [-p PORT] [-m MODE]
   # CONTAINER = .name fra inspect (IKKE .container_id)
-  # MODE: https (default) | http | tcp
+  # MODE: https (default) | http   (alt andet end HTTP: se expose nedenfor)
   # Resultat: https://SUBDOMAIN.nordkraft.cloud
 
 nordkraft ingress disable CONTAINER
@@ -219,10 +219,35 @@ nordkraft ingress list
 
 ---
 
+### Åbne porte (ikke-HTTP: database, Kafka, egen TLS)
+
+```
+nordkraft expose add CONTAINER -p PORT --allow ADRESSE[,ADRESSE...] [--ttl 24h]
+  # Port-tilstand: al TCP. Resultat: tcp.nordkraft.cloud:<port mellem 10000 og 10999>
+  # --allow er PÅKRÆVET: offentlige IPv4-adresser eller CIDR. Spørg brugeren; gæt aldrig.
+nordkraft expose add CONTAINER -p PORT --sni [--name NAVN] --allow ADRESSE
+  # SNI-tilstand: TLS-passthrough på én fælles port, rutet på hostname.
+  # Containeren holder selv certifikatet. Resultat: <navn>.tcp.nordkraft.cloud:8443
+nordkraft expose add CONTAINER -p PORT --public
+  # Åben for ALLE adresser. Kræver bekræftelse (-y). Kun når brugeren selv beder om det.
+nordkraft expose ls [CONTAINER]
+nordkraft expose show CONTAINER
+nordkraft expose allow CONTAINER [-p PORT] --add ADRESSE --rm ADRESSE | --set LISTE | --public
+nordkraft expose rm CONTAINER [-p PORT]
+```
+
+- Containere er private som udgangspunkt. `expose` er undtagelsen og skal altid have en allowlist.
+- Containeren ser forbindelsen komme fra platformens kant, ikke fra klientens adresse.
+- Stoppes containeren, lukkes porten; adressen er den samme, når den starter igen.
+- Fjernes containeren, lukkes dens porte.
+
+---
+
 ### IPv6 kommandoer
 
 ```
-nordkraft ipv6 open CONTAINER
+nordkraft ipv6 open CONTAINER --allow IPV6[,IPV6...]   # kun disse adresser
+nordkraft ipv6 open CONTAINER --public                 # alle adresser
 nordkraft ipv6 close CONTAINER
 nordkraft ipv6 status CONTAINER
 nordkraft ipv6 list

@@ -9,6 +9,7 @@
 Internet
     │
     ├── IPv4: ingress via HAProxy (*.nordkraft.cloud)
+    │         åbne TCP-porte (tcp.nordkraft.cloud:10000-10999), kun for din allowlist
     │
     └── IPv6: direkte adgang (2a05:f6c3:444e::/64)
 
@@ -40,8 +41,18 @@ nordkraft ingress enable myapp --subdomain test
 # https://test.nordkraft.cloud
 ```
 
+### Via en åben TCP-port (offentlig, til det der ikke er HTTP)
+```bash
+nordkraft expose add pg --port 5432 --allow 203.0.113.7
+# tcp.nordkraft.cloud:10042, kun for den adresse
+```
+Se [Åbne porte](../guides/expose.md).
+
 ### Via IPv6 (offentlig)
 ```bash
-nordkraft ipv6 open myapp
-# http://[2a05:f6c3:444e::xxxx]/
+nordkraft ipv6 open myapp --allow 2001:db8:1234::/48
+# http://[2a05:f6c3:444e::xxxx]/, kun for de adresser
+
+nordkraft ipv6 open myapp --public
+# for alle
 ```
