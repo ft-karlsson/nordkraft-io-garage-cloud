@@ -249,6 +249,27 @@ fn fake_post(path: PathBuf, body: Option<Json<Value>>, st: &State<Shared>) -> Re
             if addrs.is_empty() || addrs.iter().any(|a| s(a, "extaddr").is_none()) {
                 return bad("Field `a_extaddr[].extaddr` is required.");
             }
+            // HAProxyFrontendAddress (2.6.x–2.10.x): `extaddr` is a fixed choice;
+            // interface references such as `wan_ipv4` are only accepted from
+            // 2.11 on. `custom` needs a literal address in `extaddr_custom`.
+            for a in &addrs {
+                match s(a, "extaddr") {
+                    Some("custom") => {
+                        if !s(a, "extaddr_custom")
+                            .is_some_and(|ip| ip.parse::<std::net::IpAddr>().is_ok())
+                        {
+                            return bad("Field `extaddr_custom` must be a valid IPv4 or IPv6 address.");
+                        }
+                    }
+                    Some("any_ipv4" | "any_ipv6" | "localhost_ipv4" | "localhost_ipv6") => {}
+                    _ => {
+                        return bad(
+                            "Field `a_extaddr` encountered a nested validation error: Field `extaddr` \
+                             must be one of [custom, any_ipv4, any_ipv6, localhost_ipv4, localhost_ipv6]",
+                        )
+                    }
+                }
+            }
             if let Some(be) = s(&b, "backend_serverpool") {
                 if !st.backends.iter().any(|x| s(x, "name") == Some(be)) {
                     return bad("backend_serverpool does not exist");
@@ -269,6 +290,39 @@ fn fake_post(path: PathBuf, body: Option<Json<Value>>, st: &State<Shared>) -> Re
             };
             if s(&b, "name").is_none() || s(&b, "expression").is_none() {
                 return bad("name and expression are required");
+            }
+            // HAProxyFrontendACL `expression` choices as of REST API 2.7.x. The
+            // 2.6.x package only has the host_* / path_* ones, so SNI mode needs
+            // at least 2.7.
+            const EXPRESSIONS: &[&str] = &[
+                "host_starts_with",
+                "host_ends_with",
+                "host_matches",
+                "host_regex",
+                "host_contains",
+                "path_starts_with",
+                "path_ends_with",
+                "path_matches",
+                "path_regex",
+                "path_contains",
+                "path_dir",
+                "url_parameter",
+                "ssl_c_verify_code",
+                "ssl_c_verify",
+                "ssl_c_ca_commonname",
+                "source_ip",
+                "backendservercount",
+                "traffic_is_http",
+                "traffic_is_ssl",
+                "ssl_sni_matches",
+                "ssl_sni_contains",
+                "ssl_sni_starts_with",
+                "ssl_sni_ends_with",
+                "ssl_sni_regex",
+                "custom",
+            ];
+            if !EXPRESSIONS.contains(&s(&b, "expression").unwrap_or("")) {
+                return bad("Field `expression` must be one of the HAProxyFrontendACL choices");
             }
             let mut acl = b.clone();
             acl.as_object_mut().unwrap().remove("parent_id");

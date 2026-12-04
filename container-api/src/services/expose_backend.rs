@@ -242,16 +242,32 @@ fn server_body(backend_id: i64, spec: &ExposureSpec) -> Value {
     })
 }
 
+/// One `a_extaddr` entry. `listen` is either an interface reference such as
+/// `wan_ipv4` (REST API ≥ 2.7, where `InterfaceAddressField` accepts them) or
+/// a literal address, sent as `custom` + `extaddr_custom`, which every API
+/// version accepts (2.6.x only knows the fixed choices custom/any_ipv4/…).
+fn listen_entry(listen: &str, port: u16) -> Value {
+    if listen.parse::<std::net::IpAddr>().is_ok() {
+        json!({
+            "extaddr": "custom",
+            "extaddr_custom": listen,
+            "extaddr_port": port.to_string(),
+        })
+    } else {
+        json!({
+            "extaddr": listen,
+            "extaddr_port": port.to_string(),
+        })
+    }
+}
+
 fn port_frontend_body(name: &str, spec: &ExposureSpec, listen: &str, limits: &EdgeLimits) -> Value {
     json!({
         "name": name,
         "descr": format!("Nordkraft expose: {}", spec.label),
         "status": "active",
         "type": "tcp",
-        "a_extaddr": [{
-            "extaddr": listen,
-            "extaddr_port": spec.public_port.unwrap_or(0).to_string(),
-        }],
+        "a_extaddr": [listen_entry(listen, spec.public_port.unwrap_or(0))],
         "backend_serverpool": name,
         "max_connections": limits.max_connections,
         "client_timeout": limits.idle_timeout_ms,
@@ -265,10 +281,7 @@ fn sni_frontend_body(listen: &str, sni_port: u16, limits: &EdgeLimits) -> Value 
         "descr": "Nordkraft expose: shared TLS passthrough (SNI routed)",
         "status": "active",
         "type": "https",
-        "a_extaddr": [{
-            "extaddr": listen,
-            "extaddr_port": sni_port.to_string(),
-        }],
+        "a_extaddr": [listen_entry(listen, sni_port)],
         "max_connections": limits.sni_max_connections,
         "client_timeout": limits.idle_timeout_ms,
         "advanced": limits.frontend_advanced(),
@@ -355,7 +368,8 @@ pub struct PfSenseExposeBackend {
     api_key: String,
     /// Interface name for firewall rules, e.g. "wan".
     wan_interface: String,
-    /// HAProxy listen address reference, e.g. "wan_ipv4".
+    /// HAProxy listen address: an interface reference such as "wan_ipv4"
+    /// (REST API ≥ 2.7) or a literal public address (any version).
     listen_address: String,
     /// The public IPv4 address (rule destination).
     public_ip: String,
@@ -1308,13 +1322,16 @@ mod tests {
         let b = port_frontend_body(
             "nk_exp_12",
             &port_spec(&["8.8.8.8/32"]),
-            "wan_ipv4",
+            "203.0.113.1",
             &limits(),
         );
         assert_eq!(b["type"], "tcp");
         assert_eq!(b["status"], "active");
         assert_eq!(b["backend_serverpool"], "nk_exp_12");
-        assert_eq!(b["a_extaddr"][0]["extaddr"], "wan_ipv4");
+        // A literal address goes as `custom` + `extaddr_custom`: the only shape
+        // every REST API version accepts (2.6/2.7 refuse `wan_ipv4` on POST).
+        assert_eq!(b["a_extaddr"][0]["extaddr"], "custom");
+        assert_eq!(b["a_extaddr"][0]["extaddr_custom"], "203.0.113.1");
         assert_eq!(b["a_extaddr"][0]["extaddr_port"], "10042");
         assert_eq!(b["max_connections"], 200);
         assert_eq!(b["client_timeout"], 3_600_000);
@@ -1325,11 +1342,25 @@ mod tests {
 
     #[test]
     fn sni_frontend_has_no_default_backend() {
-        let b = sni_frontend_body("wan_ipv4", 8443, &limits());
+        let b = sni_frontend_body("203.0.113.1", 8443, &limits());
         assert_eq!(b["name"], SNI_FRONTEND);
         assert_eq!(b["type"], "https");
+        assert_eq!(b["a_extaddr"][0]["extaddr"], "custom");
         assert_eq!(b["a_extaddr"][0]["extaddr_port"], "8443");
         assert!(b.get("backend_serverpool").is_none());
+    }
+
+    #[test]
+    fn interface_reference_listen_address_is_passed_through() {
+        // REST API ≥ 2.11 (InterfaceAddressField) takes `wan_ipv4`; an operator
+        // on such a version may set EXPOSE_LISTEN_ADDRESS to it.
+        let e = listen_entry("wan_ipv4", 8443);
+        assert_eq!(e["extaddr"], "wan_ipv4");
+        assert!(e.get("extaddr_custom").is_none());
+        assert_eq!(e["extaddr_port"], "8443");
+        let e = listen_entry("2001:db8::1", 10000);
+        assert_eq!(e["extaddr"], "custom");
+        assert_eq!(e["extaddr_custom"], "2001:db8::1");
     }
 
     #[test]
@@ -1507,7 +1538,7 @@ mod tests {
             base,
             "test-key".into(),
             "wan".into(),
-            "wan_ipv4".into(),
+            "203.0.113.1".into(),
             "203.0.113.1".into(),
             8443,
             limits(),

@@ -244,7 +244,10 @@ fn init_expose(
     let url = std::env::var("PFSENSE_API_URL").unwrap_or_default();
     let key = std::env::var("PFSENSE_API_KEY").unwrap_or_default();
     let wan = std::env::var("PFSENSE_WAN_INTERFACE").unwrap_or_else(|_| "wan".to_string());
-    let listen = std::env::var("EXPOSE_LISTEN_ADDRESS").unwrap_or_else(|_| format!("{}_ipv4", wan));
+    // The public address, sent as a `custom` listen address: the one shape every
+    // REST API version accepts. An interface reference (`wan_ipv4`) can be set
+    // instead on REST API ≥ 2.11.
+    let listen = std::env::var("EXPOSE_LISTEN_ADDRESS").unwrap_or_else(|_| cfg.public_ip.clone());
     let verify = std::env::var("PFSENSE_VERIFY_SSL")
         .map(|v| v == "true")
         .unwrap_or(false);

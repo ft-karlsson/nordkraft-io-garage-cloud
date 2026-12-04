@@ -8,9 +8,11 @@ guide: `docs/guides/expose.md`. Design and reasoning: Project doc
 
 > **Status of this release (v0.3.62).** The API, CLI, MCP tools, database model, lifecycle
 > and reconciler are tested (unit tests, a database-backed reconciler test, and the whole
-> flow against a stateful fake of the pfSense REST API). The requests are written against
-> the field names in the pfSense REST API package source. **They have not been run against
-> a real Netgate yet.** Do the checklist in §5 once before telling a customer it works.
+> flow against a stateful fake of the pfSense REST API). The requests follow the field
+> names in the pfSense REST API package source (`pfrest/pfSense-pkg-RESTAPI`, formerly
+> `jaredhendrickson13/pfsense-api`). First contact with the real Netgate on 2026-12-05
+> (REST API v2.6.8) showed the two version limits noted in §2 and §5.1. Do the checklist
+> in §5 once before telling a customer it works.
 
 ---
 
@@ -25,7 +27,7 @@ table. Nothing is found by a stored pfSense id.
 |---|---|---|
 | Firewall alias (network) | `nk_exp_<id>` | the source allowlist. Absent for `--public` |
 | HAProxy backend | `nk_exp_<id>` | one server: the container address and port, no health check |
-| HAProxy frontend | `nk_exp_<id>` | type `tcp`, listens on `<wan>_ipv4:<port>`, connection limits |
+| HAProxy frontend | `nk_exp_<id>` | type `tcp`, listens on the public address (`custom`), that port, connection limits |
 | WAN rule | description starts with `nk_exp_<id> ` | pass IPv4 TCP from the alias (or `any`) to the public address, that port |
 | Static route | `<container>/32` via the node | shared with HTTPS ingress |
 
@@ -62,7 +64,7 @@ nothing is opened.
 | `EXPOSE_DOMAIN` | `tcp.<INGRESS_BASE_DOMAIN>` | public name of port-mode exposures; parent of SNI names |
 | `EXPOSE_PORT_MIN` / `EXPOSE_PORT_MAX` | `10000` / `10999` | port-mode range |
 | `EXPOSE_SNI_PORT` | `8443` | the one shared SNI port |
-| `EXPOSE_LISTEN_ADDRESS` | `<PFSENSE_WAN_INTERFACE>_ipv4` | HAProxy listen address reference |
+| `EXPOSE_LISTEN_ADDRESS` | `INGRESS_PUBLIC_IP` | HAProxy listen address. A literal address is sent as `custom` (works on every REST API version); an interface reference such as `wan_ipv4` needs REST API ≥ 2.11 |
 | `EXPOSE_ALLOW_PUBLIC` | `true` | may tenants use `--public` |
 | `EXPOSE_MAX_CONNECTIONS` | `200` | concurrent connections per port-mode exposure |
 | `EXPOSE_SNI_MAX_CONNECTIONS` | `2000` | concurrent connections on the shared SNI frontend |
@@ -136,10 +138,16 @@ UPDATE exposures SET status = 'removing' WHERE user_id = '<user id>';
 Run these once, in order. Each line is one thing that could not be tested without the
 firewall.
 
-1. **Interface name format.** The listen address is sent as `wan_ipv4` and the rule
-   interface as `wan`. That matches the REST API's default interface representation. If
-   yours is set to descriptions, set `PFSENSE_WAN_INTERFACE` / `EXPOSE_LISTEN_ADDRESS`
-   accordingly (the IPv6 rules already use `PFSENSE_WAN_INTERFACE`, so that one is known).
+1. **REST API version and address formats.** `GET /api/v2/system/restapi/version`.
+   - **≥ 2.7** is needed for SNI mode: the `ssl_sni_matches` and `source_ip` ACL
+     expressions are missing from 2.6.x (`HAProxyFrontendACL` only has `host_*`/`path_*`).
+     Port mode works on 2.6.x. 2.7.7 is the last release that installs on pfSense Plus
+     24.11; 2.8+ wants Plus 25.11.1.
+   - The HAProxy listen address is the public address as `custom` (default). `wan_ipv4`
+     style interface references are refused by `HAProxyFrontendAddress` before 2.11.
+   - The rule interface is sent as `wan` and must match the REST API's interface
+     representation setting (`represent_interfaces_as`, here `id`). Set
+     `PFSENSE_WAN_INTERFACE` if yours differs; the IPv6 rules use the same value.
 2. **Port mode.** `nordkraft expose add <c> --port <p> --allow <your address>`. In pfSense
    check: alias `nk_exp_<id>`, frontend and backend `nk_exp_<id>`, WAN rule with the alias
    as source. Connect from the allowed address; connect from another address and see it
