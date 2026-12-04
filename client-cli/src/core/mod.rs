@@ -8,6 +8,7 @@ pub(crate) mod api;
 pub(crate) mod config;
 pub(crate) mod containers;
 pub(crate) mod deploy;
+pub(crate) mod expose;
 pub(crate) mod ingress;
 pub(crate) mod registry;
 pub(crate) mod spec;

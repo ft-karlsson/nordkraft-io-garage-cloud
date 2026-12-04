@@ -24,6 +24,7 @@ use crate::core::registry::*;
 use crate::core::spec::*;
 use cli::containers::*;
 use cli::deploy::*;
+use cli::expose::*;
 use cli::ingress::*;
 use cli::specs::*;
 use cli::usage::*;
@@ -75,6 +76,12 @@ enum Commands {
     Ingress {
         #[command(subcommand)]
         command: IngressCommands,
+    },
+    /// Public TCP ports for anything that is not HTTP: a database, a broker,
+    /// your own TLS endpoint. A source allowlist is required.
+    Expose {
+        #[command(subcommand)]
+        command: ExposeCommands,
     },
     /// Use your own domain (e.g. customer1.net) with a container
     Domain {
@@ -579,7 +586,7 @@ enum IngressCommands {
         /// Target port in container (default: 80)
         #[arg(short, long, default_value = "80")]
         port: u16,
-        /// Mode: http, https, tcp (default: https)
+        /// Mode: http or https (default: https). For other protocols see `nordkraft expose`.
         #[arg(short, long, default_value = "https")]
         mode: String,
     },
@@ -765,6 +772,89 @@ enum PeerCommands {
     },
 }
 
+// ============= EXPOSE COMMANDS =============
+
+#[derive(Subcommand)]
+pub(crate) enum ExposeCommands {
+    /// Open a public port for one port of a container
+    ///
+    /// Port mode (default): any TCP protocol, on tcp.<domain>:<port>.
+    ///   nordkraft expose add pg --port 5432 --allow 203.0.113.7
+    ///
+    /// SNI mode (--sni): TLS passthrough on one shared port, routed by
+    /// hostname. Your container holds the certificate.
+    ///   nordkraft expose add kafka-0 --port 9093 --sni --allow 198.51.100.0/24
+    #[command(verbatim_doc_comment)]
+    Add {
+        /// Container name or ID
+        container: String,
+        /// The port inside the container
+        #[arg(short, long)]
+        port: u16,
+        /// Who may connect: IPv4 addresses or CIDRs (repeat, or separate with commas)
+        #[arg(short, long, value_delimiter = ',')]
+        allow: Vec<String>,
+        /// Open to EVERY address on the internet (instead of --allow)
+        #[arg(long, conflicts_with = "allow")]
+        public: bool,
+        /// TLS passthrough on the shared port, routed by hostname (SNI)
+        #[arg(long)]
+        sni: bool,
+        /// SNI mode: the name in <name>.tcp.<domain> (default: generated)
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// SNI mode: a hostname of your own (needs a DNS record as proof)
+        #[arg(long, value_name = "HOSTNAME", conflicts_with = "name")]
+        hostname: Option<String>,
+        /// Close automatically after this long (30m, 24h, 7d)
+        #[arg(long, value_name = "DURATION")]
+        ttl: Option<String>,
+        /// Check and describe, open nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// List your public ports
+    #[command(alias = "ls")]
+    List {
+        /// Only this container
+        container: Option<String>,
+    },
+    /// Show a container's public ports in detail
+    Show {
+        /// Container name or ID
+        container: String,
+    },
+    /// Change who may connect
+    Allow {
+        /// Container name or ID
+        container: String,
+        /// The container port (not needed when the container has one public port)
+        #[arg(short, long)]
+        port: Option<u16>,
+        /// Addresses or CIDRs to add
+        #[arg(long, value_delimiter = ',')]
+        add: Vec<String>,
+        /// Addresses or CIDRs to remove
+        #[arg(long, value_delimiter = ',')]
+        rm: Vec<String>,
+        /// Replace the whole list
+        #[arg(long, value_delimiter = ',', conflicts_with_all = ["add", "rm"])]
+        set: Vec<String>,
+        /// Open to EVERY address on the internet
+        #[arg(long, conflicts_with_all = ["add", "rm", "set"])]
+        public: bool,
+    },
+    /// Close a public port (all of the container's, without --port)
+    #[command(alias = "remove")]
+    Rm {
+        /// Container name or ID
+        container: String,
+        /// Only this container port
+        #[arg(short, long)]
+        port: Option<u16>,
+    },
+}
+
 // ============= IPV6 COMMANDS =============
 
 #[derive(Subcommand)]
@@ -773,6 +863,12 @@ enum Ipv6Commands {
     Open {
         /// Container name or ID
         container: String,
+        /// Who may connect: IPv6 addresses or CIDRs (repeat, or separate with commas)
+        #[arg(short, long, value_delimiter = ',')]
+        allow: Vec<String>,
+        /// Open to EVERY address on the internet (instead of --allow)
+        #[arg(long, conflicts_with = "allow")]
+        public: bool,
     },
     /// Close firewall (block internet access)
     Close {
@@ -960,6 +1056,7 @@ async fn main() {
         Commands::Account { command } => handle_account(command, json_output).await,
         Commands::Container { command } => handle_container(command, json_output).await,
         Commands::Ingress { command } => handle_ingress(command, json_output).await,
+        Commands::Expose { command } => handle_expose(command, json_output, cli.yes).await,
         Commands::Domain { command } => handle_domain(command, json_output).await,
         Commands::Ipv6 { command } => handle_ipv6(command, json_output).await,
         Commands::Peer { command } => handle_peer(command, json_output).await,
@@ -2440,8 +2537,34 @@ async fn handle_ipv6(
     let client = create_client()?;
 
     match command {
-        Ipv6Commands::Open { container } => {
+        Ipv6Commands::Open {
+            container,
+            allow,
+            mut public,
+        } => {
             let container = resolve_alias(&container);
+            // Opening to the whole internet is a choice, never a default.
+            if allow.is_empty() && !public {
+                if non_interactive() {
+                    return Err("Say who may connect: --allow <IPv6 address or CIDR>[,…], \
+                                or --public to open it to every address."
+                        .into());
+                }
+                println!(
+                    "   {} {}",
+                    "⚠".yellow().bold(),
+                    "No --allow given: this opens the container to EVERY address on the internet."
+                        .yellow()
+                );
+                public = Confirm::with_theme(&ColorfulTheme::default())
+                    .with_prompt("Open it to everyone?")
+                    .default(false)
+                    .interact()?;
+                if !public {
+                    println!("Nothing was opened. Use --allow <IPv6 address or CIDR>.");
+                    return Ok(());
+                }
+            }
             if !json_output {
                 println!(
                     "{}",
@@ -2450,14 +2573,26 @@ async fn handle_ipv6(
             }
 
             let url = format!("{}/ipv6/{}/open", *API_BASE_URL, container);
-            let response = client.post(&url).send().await?;
+            let response = client
+                .post(&url)
+                .json(&serde_json::json!({ "allow": allow, "public": public }))
+                .send()
+                .await?;
 
-            if !response.status().is_success() {
-                let error: ApiError = response.json().await?;
-                return Err(error.error.into());
+            let body: serde_json::Value = response.json().await?;
+            if let Some(error) = body.get("error").and_then(|v| v.as_str()) {
+                return Err(error.to_string().into());
             }
-
-            let result: Ipv6OpenResponse = response.json().await?;
+            let allowed: Vec<String> = body
+                .get("allow")
+                .and_then(|a| a.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let result: Ipv6OpenResponse = serde_json::from_value(body)?;
 
             if json_output {
                 println!("{}", serde_json::to_string_pretty(&result)?);
@@ -2471,10 +2606,18 @@ async fn handle_ipv6(
                     println!("   {} {}", "Access:".cyan(), result.access_urls[0]);
                 }
                 println!();
-                println!(
-                    "   {} Container is now accessible from the internet via IPv6",
-                    "🌍".yellow()
-                );
+                if allowed.is_empty() {
+                    println!(
+                        "   {} Container is now accessible from the whole internet via IPv6",
+                        "🌍".yellow()
+                    );
+                } else {
+                    println!(
+                        "   {} Reachable via IPv6 from: {}",
+                        "🔒".green(),
+                        allowed.join(", ")
+                    );
+                }
             }
         }
         Ipv6Commands::Close { container } => {
@@ -4345,6 +4488,22 @@ fn show_help() {
     println!("   nordkraft ingress list                      List all routes");
     println!();
 
+    println!(
+        "{}",
+        "PUBLIC TCP PORTS (databases, brokers, own TLS):"
+            .yellow()
+            .bold()
+    );
+    println!(
+        "   nordkraft expose add <name> -p 5432 --allow <ip>   Open a port for these addresses"
+    );
+    println!(
+        "   nordkraft expose add <name> -p 9093 --sni --allow <ip>   TLS passthrough by hostname"
+    );
+    println!("   nordkraft expose ls                         List public ports");
+    println!("   nordkraft expose allow <name> --add <ip>    Change who may connect");
+    println!("   nordkraft expose rm <name>                  Close");
+    println!();
     println!("{}", "CUSTOM DOMAINS (your own domain):".yellow().bold());
     println!(
         "   nordkraft domain add customer1.net -c <name>  Use your own domain for a container"
@@ -4356,7 +4515,8 @@ fn show_help() {
     println!();
 
     println!("{}", "IPV6 DIRECT ACCESS:".yellow().bold());
-    println!("   nordkraft ipv6 open <name>            Open firewall for internet access");
+    println!("   nordkraft ipv6 open <name> --allow <v6>  Open firewall for these addresses");
+    println!("   nordkraft ipv6 open <name> --public   Open firewall for everyone");
     println!("   nordkraft ipv6 close <name>           Close firewall");
     println!("   nordkraft ipv6 status <name>          Show IPv6 status");
     println!("   nordkraft ipv6 list                   List all IPv6 allocations");
