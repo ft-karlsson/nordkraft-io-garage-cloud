@@ -18,6 +18,7 @@ const MIGRATION_CHILD_PEERS_SQL: &str = include_str!("../../setup/migration_chil
 const MIGRATION_ACCOUNT_LIFECYCLE_SQL: &str =
     include_str!("../../setup/migration_account_lifecycle.sql");
 const MIGRATION_ENERGY_SQL: &str = include_str!("../../setup/migration_energy.sql");
+const MIGRATION_EXPOSE_SQL: &str = include_str!("../../setup/migration_expose.sql");
 
 /// Identity of the dev user — must match the shortcut in guards.rs.
 pub const DEV_USER_ID: &str = "dev-user-id";
@@ -87,6 +88,7 @@ pub async fn ensure_migrations(
         .execute(pool)
         .await?;
     sqlx::raw_sql(MIGRATION_ENERGY_SQL).execute(pool).await?;
+    sqlx::raw_sql(MIGRATION_EXPOSE_SQL).execute(pool).await?;
     Ok(())
 }
 

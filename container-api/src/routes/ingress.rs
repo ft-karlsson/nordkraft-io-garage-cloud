@@ -7,7 +7,8 @@
 // 1. HTTP (port 80)   - Host header routing, no TLS
 // 2. HTTPS (port 443) - HAProxy terminates TLS with WILDCARD cert (*.example.dk)
 //                       NO per-subdomain cert issuance needed!
-// 3. TCP (10000-10999)- Raw TCP passthrough, container handles TLS if needed
+// 3. TCP               - moved to `nordkraft expose` (routes/expose.rs);
+//                       only the teardown of old TCP rows remains here
 //
 // KEY SIMPLIFICATION:
 // -------------------
@@ -103,7 +104,7 @@ fn validate_subdomain(subdomain: &str) -> Result<(), String> {
 
     // Reserved subdomains
     let reserved = [
-        "www", "api", "admin", "mail", "ftp", "ssh", "vpn", "ns1", "ns2",
+        "www", "api", "admin", "mail", "ftp", "ssh", "vpn", "ns1", "ns2", "tcp",
     ];
     if reserved.contains(&subdomain.as_str()) {
         return Err(format!("Subdomain '{}' is reserved", subdomain));
@@ -135,8 +136,19 @@ pub async fn enable_ingress(
             "modes": {
                 "http": "Port 80 - Host header routing, no TLS",
                 "https": "Port 443 - TLS termination with wildcard cert (recommended)",
-                "tcp": "Dedicated port (10000-10999) - Raw TCP passthrough"
+                "tcp": "moved to `nordkraft expose` (POST /api/expose)"
             }
+        }));
+    }
+
+    // TCP exposure moved to `nordkraft expose` (routes/expose.rs): a public
+    // port must carry a source allowlist, which this endpoint has no way to
+    // express. Existing TCP rows are still torn down by `ingress disable`.
+    if mode == "tcp" {
+        return Json(serde_json::json!({
+            "error": "TCP mode has moved to `nordkraft expose` (public TCP ports with a source allowlist). \
+                      Example: nordkraft expose add <container> --port 5432 --allow <your public address>",
+            "moved_to": "/api/expose"
         }));
     }
 
@@ -223,15 +235,11 @@ pub async fn enable_ingress(
         (None, None)
     };
 
-    // 8. Determine target port
-    let target_port = request.target_port.unwrap_or(match mode.as_str() {
-        "http" | "https" => 80, // Container usually listens on 80, HAProxy handles TLS
-        _ => 0,
-    });
+    // 8. Determine target port (the container usually listens on 80; HAProxy
+    //    handles TLS)
+    let target_port = request.target_port.unwrap_or(80);
     if target_port == 0 {
-        return Json(serde_json::json!({
-            "error": "target_port is required for TCP mode"
-        }));
+        return Json(serde_json::json!({ "error": "target_port must be 1-65535" }));
     }
 
     let base_domain = haproxy.get_base_domain();
@@ -400,107 +408,6 @@ pub async fn enable_ingress(
             }
         }
 
-        "tcp" => {
-            // Allocate TCP port
-            let public_port = match storage::allocate_tcp_port(pool.inner()).await {
-                Ok(port) => port,
-                Err(e) => {
-                    if let Some(route_id) = &static_route_id {
-                        let _ = pfsense.remove_static_route(route_id).await;
-                    }
-                    return Json(serde_json::json!({
-                        "error": format!("Failed to allocate TCP port: {}", e)
-                    }));
-                }
-            };
-
-            match haproxy
-                .create_tcp_ingress(&subdomain, public_port as u16, &target_ip, target_port)
-                .await
-            {
-                Ok(result) => {
-                    // Create firewall rule for TCP port
-                    let firewall_rule_id = match pfsense
-                        .add_container_rule(
-                            public_ip,
-                            &[public_port],
-                            &format!("ingress_tcp_{}", subdomain),
-                            &user.0.id,
-                        )
-                        .await
-                    {
-                        Ok(rule) => Some(rule.rule_id),
-                        Err(e) => {
-                            warn!("Failed to create firewall rule: {}", e);
-                            None
-                        }
-                    };
-
-                    if let Err(e) = storage::insert_ingress_route(
-                        pool.inner(),
-                        &user.0.id,
-                        &container_id,
-                        &subdomain,
-                        &full_domain,
-                        "tcp",
-                        &target_ip,
-                        target_port as i32,
-                        Some(public_port),
-                        Some(&result.backend_name),
-                        Some(&result.frontend_name),
-                        None,
-                        Some(&result.server_name),
-                        firewall_rule_id.as_deref(),
-                        firewall_rule_id.is_some(),
-                        static_route_id.as_deref(),
-                        ip_version,
-                    )
-                    .await
-                    {
-                        let _ = haproxy
-                            .remove_tcp_ingress(&result.frontend_name, &result.backend_name)
-                            .await;
-                        let _ = storage::release_tcp_port(pool.inner(), public_port).await;
-                        if let Some(rule_id) = &firewall_rule_id {
-                            let _ = pfsense.remove_rule(rule_id).await;
-                        }
-                        if let Some(route_id) = &static_route_id {
-                            let _ = pfsense.remove_static_route(route_id).await;
-                        }
-                        return Json(serde_json::json!({
-                            "error": format!("Failed to store ingress: {}", e)
-                        }));
-                    }
-
-                    info!(
-                        "✅ TCP ingress enabled: {}:{} → {}:{}",
-                        full_domain, public_port, target_ip, target_port
-                    );
-
-                    Json(serde_json::json!({
-                        "status": "enabled",
-                        "mode": "tcp",
-                        "subdomain": subdomain,
-                        "host": full_domain,
-                        "port": public_port,
-                        "url": format!("{}:{}", full_domain, public_port),
-                        "target": format!("{}:{}", target_ip, target_port),
-                        "ip_version": ip_version,
-                        "public_ip": public_ip,
-                        "note": "Raw TCP - container handles TLS if needed"
-                    }))
-                }
-                Err(e) => {
-                    let _ = storage::release_tcp_port(pool.inner(), public_port).await;
-                    if let Some(route_id) = &static_route_id {
-                        let _ = pfsense.remove_static_route(route_id).await;
-                    }
-                    Json(serde_json::json!({
-                        "error": format!("Failed to create ingress: {}", e)
-                    }))
-                }
-            }
-        }
         _ => Json(serde_json::json!({ "error": "Invalid mode" })),
     }
 }

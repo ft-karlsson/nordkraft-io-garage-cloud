@@ -3,11 +3,15 @@
 use crate::controller::OrchestratorService;
 use crate::guards::AuthenticatedUser;
 use crate::models::{DeployRequest, UpgradeRequest};
+use crate::services::expose_backend::PublicPortBackend;
+use crate::services::haproxy_client::HAProxyClientTrait;
 use crate::services::nats_service::NatsMessage;
+use crate::services::pfsense_client::PfSenseClientTrait;
 use crate::storage::build_ipv6_url;
 use crate::storage::*;
 use crate::AppState;
 use rocket::serde::json::Json;
+use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
 
@@ -609,11 +613,122 @@ fn filter_by_labels(
         .collect()
 }
 
+/// Close public TCP ports and HTTP(S) ingress of a container that is about
+/// to be removed. Returns the container's name and what could not be closed.
+async fn close_public_access(
+    name_or_id: &str,
+    user_id: &str,
+    pool: &sqlx::PgPool,
+    haproxy: &Arc<dyn HAProxyClientTrait>,
+    pfsense: &Arc<dyn PfSenseClientTrait>,
+    expose: &Arc<dyn PublicPortBackend>,
+) -> (String, Vec<String>) {
+    let mut warnings = Vec::new();
+
+    // The row may be known by name or by id; exposures are keyed by name,
+    // ingress rows by whatever the client sent when it was enabled.
+    let target = crate::storage::get_expose_target(pool, name_or_id, user_id)
+        .await
+        .ok()
+        .flatten();
+    let name = target
+        .as_ref()
+        .map(|t| t.container_name.clone())
+        .unwrap_or_else(|| name_or_id.to_string());
+
+    warnings
+        .extend(crate::services::expose::close_for_container(pool, expose, user_id, &name).await);
+
+    let mut keys = vec![name_or_id.to_string()];
+    if name != name_or_id {
+        keys.push(name.clone());
+    }
+    for key in keys {
+        if let Ok(Some(route)) =
+            crate::storage::get_ingress_by_container_with_owner(pool, &key, user_id).await
+        {
+            let errors =
+                crate::routes::ingress::teardown_ingress(pool, haproxy, pfsense, &route).await;
+            if errors.is_empty() {
+                if let Err(e) = crate::storage::delete_ingress_route(pool, route.id).await {
+                    warnings.push(format!(
+                        "ingress {}: row not deleted: {}",
+                        route.subdomain, e
+                    ));
+                } else {
+                    info!(
+                        "🔒 Ingress {} removed with its container {}",
+                        route.subdomain, name
+                    );
+                }
+            } else {
+                warnings.push(format!(
+                    "ingress {} not fully removed: {}",
+                    route.subdomain,
+                    errors.join("; ")
+                ));
+            }
+        }
+    }
+    (name, warnings)
+}
+
 #[delete("/containers/<container_id>?<force>")]
+#[allow(clippy::too_many_arguments)] // Rocket guards, one per concern
 pub async fn delete_container(
     container_id: String,
     force: Option<bool>,
     user: AuthenticatedUser,
+    app_state: &rocket::State<AppState>,
+    orchestrator: &rocket::State<OrchestratorService>,
+    pool: &rocket::State<sqlx::PgPool>,
+    haproxy: &rocket::State<Arc<dyn HAProxyClientTrait>>,
+    pfsense: &rocket::State<Arc<dyn PfSenseClientTrait>>,
+    expose: &rocket::State<Arc<dyn PublicPortBackend>>,
+) -> Json<serde_json::Value> {
+    // Close everything public that points at this container BEFORE it goes:
+    // public TCP ports and HTTP(S) ingress. Otherwise the route outlives the
+    // container and ends up pointing at whatever gets its address next. A
+    // step that fails does not stop the removal; what could not be closed
+    // keeps its row and is finished by the reconciler.
+    let (name, mut warnings) = close_public_access(
+        &container_id,
+        &user.0.id,
+        pool.inner(),
+        haproxy.inner(),
+        pfsense.inner(),
+        expose.inner(),
+    )
+    .await;
+
+    let Json(mut body) =
+        remove_container_now(container_id, force, &user, app_state, orchestrator, pool).await;
+
+    if body.get("error").is_none() {
+        // The container is gone (or going): drop the closed ports' rows.
+        warnings.extend(
+            crate::services::expose::forget_closed_for_container(
+                pool.inner(),
+                pfsense.inner(),
+                &user.0.id,
+                &name,
+            )
+            .await,
+        );
+    }
+    // If the removal failed the container is still there: its exposures stay
+    // reserved ('disabled') and the reconciler opens them again.
+    if !warnings.is_empty() {
+        body["warnings"] = serde_json::json!(warnings);
+    }
+    Json(body)
+}
+
+/// The removal itself: locally, or through the node that holds the container.
+async fn remove_container_now(
+    container_id: String,
+    force: Option<bool>,
+    user: &AuthenticatedUser,
     app_state: &rocket::State<AppState>,
     orchestrator: &rocket::State<OrchestratorService>,
     pool: &rocket::State<sqlx::PgPool>,

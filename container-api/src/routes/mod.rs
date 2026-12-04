@@ -4,6 +4,7 @@ pub mod containers;
 pub mod domains;
 pub mod energy;
 pub mod events;
+pub mod expose;
 pub mod ingress;
 pub mod ipv6;
 pub mod nodes;

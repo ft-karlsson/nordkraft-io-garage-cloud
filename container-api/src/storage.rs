@@ -312,23 +312,18 @@ pub async fn delete_ingress_route(
     Ok(())
 }
 
-pub async fn allocate_tcp_port(
-    pool: &PgPool,
-) -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
-    let port: i32 = sqlx::query_scalar("SELECT allocate_ingress_port()")
-        .fetch_one(pool)
-        .await?;
-    Ok(port)
-}
-
 pub async fn release_tcp_port(
     pool: &PgPool,
     port: i32,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    sqlx::query("SELECT release_ingress_port($1)")
-        .bind(port)
-        .execute(pool)
-        .await?;
+    // Directly: the SQL function release_ingress_port() still points at a
+    // table that no longer exists.
+    sqlx::query(
+        "UPDATE ingress_port_pool SET is_allocated = false, allocated_at = NULL WHERE port = $1",
+    )
+    .bind(port)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -691,7 +686,33 @@ pub async fn ip_still_routed(
     .fetch_one(pool)
     .await?;
 
-    Ok(custom + ingress > 0)
+    let exposed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM exposures WHERE target_ip = $1")
+        .bind(target_ip)
+        .fetch_one(pool)
+        .await?;
+
+    Ok(custom + ingress + exposed > 0)
+}
+
+/// Same question asked from an exposure's teardown: is this container
+/// address still referenced by ingress, a custom domain, or ANOTHER exposure?
+pub async fn ip_still_routed_excluding_exposure(
+    pool: &PgPool,
+    target_ip: &str,
+    exclude_exposure_id: i64,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    let n: i64 = sqlx::query_scalar(
+        r#"SELECT
+             (SELECT COUNT(*) FROM custom_domains
+               WHERE target_ip = $1 AND status NOT IN ('disabled'))
+           + (SELECT COUNT(*) FROM ingress_routes WHERE target_ip = $1 AND is_active = true)
+           + (SELECT COUNT(*) FROM exposures WHERE target_ip = $1 AND id != $2)"#,
+    )
+    .bind(target_ip)
+    .bind(exclude_exposure_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(n > 0)
 }
 
 pub async fn delete_custom_domain(
@@ -1716,4 +1737,352 @@ pub async fn get_container_row(
             .try_get::<serde_json::Value, _>("exposed_ports")
             .unwrap_or(serde_json::Value::Array(vec![])),
     }))
+}
+
+// ============= EXPOSURES (public TCP ports) =============
+
+/// One public TCP port (or SNI hostname) of one container. Mirrors the
+/// `exposures` table (setup/migration_expose.sql).
+#[derive(Debug, Clone)]
+pub struct ExposureDb {
+    pub id: i64,
+    pub user_id: String,
+    pub container_name: String,
+    pub target_port: i32,
+    pub mode: String,
+    pub public_port: Option<i32>,
+    pub hostname: Option<String>,
+    pub allow_cidrs: Vec<String>,
+    pub is_public: bool,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub status: String,
+    pub target_ip: Option<String>,
+    pub last_error: Option<String>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+const EXPOSURE_COLUMNS: &str = r#"
+    id, user_id, container_name, target_port, mode, public_port, hostname,
+    allow_cidrs, is_public, expires_at, status, target_ip, last_error, created_at
+"#;
+
+fn map_exposure(r: sqlx::postgres::PgRow) -> ExposureDb {
+    ExposureDb {
+        id: r.get("id"),
+        user_id: r.get("user_id"),
+        container_name: r.get("container_name"),
+        target_port: r.get("target_port"),
+        mode: r.get("mode"),
+        public_port: r.get("public_port"),
+        hostname: r.get("hostname"),
+        allow_cidrs: r.get("allow_cidrs"),
+        is_public: r.get("is_public"),
+        expires_at: r.get("expires_at"),
+        status: r.get("status"),
+        target_ip: r.get("target_ip"),
+        last_error: r.get("last_error"),
+        created_at: r.get("created_at"),
+    }
+}
+
+/// What an exposure needs to know about the container it points at.
+#[derive(Debug, Clone)]
+pub struct ExposeTarget {
+    pub container_name: String,
+    pub internal_ip: Option<String>,
+    pub status: String,
+    pub node_lan_ip: Option<String>,
+}
+
+/// Resolve a container by name or id FOR THIS USER. The address always comes
+/// from here — never from a request — so an exposure can only ever point at
+/// the caller's own container.
+pub async fn get_expose_target(
+    pool: &PgPool,
+    name_or_id: &str,
+    user_id: &str,
+) -> Result<Option<ExposeTarget>, Box<dyn std::error::Error + Send + Sync>> {
+    let row = sqlx::query(
+        r#"SELECT c.container_name, c.internal_ip, c.status, n.lan_ip
+           FROM containers c
+           LEFT JOIN nodes n ON n.node_id = c.node_id
+           WHERE (c.container_name = $1 OR c.container_id = $1)
+             AND c.user_id = $2 AND c.status != 'deleted'
+           ORDER BY c.created_at DESC
+           LIMIT 1"#,
+    )
+    .bind(name_or_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.map(|r| ExposeTarget {
+        container_name: r.get("container_name"),
+        internal_ip: r.get("internal_ip"),
+        status: r
+            .get::<Option<String>, _>("status")
+            .unwrap_or_else(|| "created".to_string()),
+        node_lan_ip: r.get("lan_ip"),
+    }))
+}
+
+/// Plan limit on exposures. None = the plan row could not be read.
+pub async fn max_public_ports(
+    pool: &PgPool,
+    user_id: &str,
+) -> Result<Option<i64>, Box<dyn std::error::Error + Send + Sync>> {
+    let n: Option<i32> = sqlx::query_scalar(
+        "SELECT p.max_public_ports FROM users u JOIN plans p ON p.id = u.plan_id WHERE u.id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(n.map(i64::from))
+}
+
+pub async fn count_exposures_for_user(
+    pool: &PgPool,
+    user_id: &str,
+) -> Result<i64, Box<dyn std::error::Error + Send + Sync>> {
+    Ok(
+        sqlx::query_scalar("SELECT COUNT(*) FROM exposures WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+pub async fn exposure_hostname_taken(
+    pool: &PgPool,
+    hostname: &str,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    // A hostname may not collide with another exposure, nor with a custom
+    // (HTTPS) domain: one name, one owner, one purpose.
+    let n: i64 = sqlx::query_scalar(
+        r#"SELECT (SELECT COUNT(*) FROM exposures WHERE hostname = $1)
+                + (SELECT COUNT(*) FROM custom_domains WHERE domain = $1)"#,
+    )
+    .bind(hostname)
+    .fetch_one(pool)
+    .await?;
+    Ok(n > 0)
+}
+
+/// Everything needed to write one exposure row.
+pub struct NewExposure<'a> {
+    pub user_id: &'a str,
+    pub container_name: &'a str,
+    pub target_port: i32,
+    /// Some = SNI mode with this hostname. None = port mode (a free public
+    /// port is picked from `port_range`).
+    pub hostname: Option<&'a str>,
+    pub allow_cidrs: &'a [String],
+    pub is_public: bool,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub target_ip: &'a str,
+    pub created_from: &'a str,
+    pub port_range: (i32, i32),
+}
+
+/// Insert in status 'pending'. Port mode picks a RANDOM free port in the
+/// range: a port that was just released is then unlikely to be handed
+/// straight to another tenant while old clients still try it. The UNIQUE
+/// constraints are the real guarantee; a race surfaces as Err and the caller
+/// retries.
+pub async fn insert_exposure(
+    pool: &PgPool,
+    n: &NewExposure<'_>,
+) -> Result<ExposureDb, Box<dyn std::error::Error + Send + Sync>> {
+    let mode = if n.hostname.is_some() { "sni" } else { "port" };
+    let sql = format!(
+        r#"INSERT INTO exposures
+             (user_id, container_name, target_port, mode, public_port, hostname,
+              allow_cidrs, is_public, expires_at, target_ip, created_from, status)
+           VALUES ($1, $2, $3, $4::text,
+             CASE WHEN $4::text = 'port' THEN (
+               SELECT p FROM generate_series($10::int, $11::int) AS p
+               WHERE NOT EXISTS (SELECT 1 FROM exposures e WHERE e.public_port = p)
+                 AND NOT EXISTS (SELECT 1 FROM ingress_routes r WHERE r.public_port = p)
+               ORDER BY random() LIMIT 1) END,
+             $5, $6, $7, $8, $9, $12, 'pending')
+           RETURNING {}"#,
+        EXPOSURE_COLUMNS
+    );
+    let row = sqlx::query(&sql)
+        .bind(n.user_id)
+        .bind(n.container_name)
+        .bind(n.target_port)
+        .bind(mode)
+        .bind(n.hostname)
+        .bind(n.allow_cidrs)
+        .bind(n.is_public)
+        .bind(n.expires_at)
+        .bind(n.target_ip)
+        .bind(n.port_range.0)
+        .bind(n.port_range.1)
+        .bind(n.created_from)
+        .fetch_one(pool)
+        .await?;
+    Ok(map_exposure(row))
+}
+
+pub async fn get_exposure(
+    pool: &PgPool,
+    user_id: &str,
+    container_name: &str,
+    target_port: i32,
+) -> Result<Option<ExposureDb>, Box<dyn std::error::Error + Send + Sync>> {
+    let sql = format!(
+        "SELECT {} FROM exposures WHERE user_id = $1 AND container_name = $2 AND target_port = $3",
+        EXPOSURE_COLUMNS
+    );
+    Ok(sqlx::query(&sql)
+        .bind(user_id)
+        .bind(container_name)
+        .bind(target_port)
+        .fetch_optional(pool)
+        .await?
+        .map(map_exposure))
+}
+
+pub async fn get_exposure_by_id(
+    pool: &PgPool,
+    id: i64,
+) -> Result<Option<ExposureDb>, Box<dyn std::error::Error + Send + Sync>> {
+    let sql = format!("SELECT {} FROM exposures WHERE id = $1", EXPOSURE_COLUMNS);
+    Ok(sqlx::query(&sql)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .map(map_exposure))
+}
+
+pub async fn list_exposures_for_user(
+    pool: &PgPool,
+    user_id: &str,
+) -> Result<Vec<ExposureDb>, Box<dyn std::error::Error + Send + Sync>> {
+    let sql = format!(
+        "SELECT {} FROM exposures WHERE user_id = $1 ORDER BY container_name, target_port",
+        EXPOSURE_COLUMNS
+    );
+    Ok(sqlx::query(&sql)
+        .bind(user_id)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(map_exposure)
+        .collect())
+}
+
+pub async fn list_exposures_for_container(
+    pool: &PgPool,
+    user_id: &str,
+    container_name: &str,
+) -> Result<Vec<ExposureDb>, Box<dyn std::error::Error + Send + Sync>> {
+    let sql = format!(
+        "SELECT {} FROM exposures WHERE user_id = $1 AND container_name = $2 ORDER BY target_port",
+        EXPOSURE_COLUMNS
+    );
+    Ok(sqlx::query(&sql)
+        .bind(user_id)
+        .bind(container_name)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(map_exposure)
+        .collect())
+}
+
+/// Every exposure on the platform, for the reconciler.
+pub async fn list_all_exposures(
+    pool: &PgPool,
+) -> Result<Vec<ExposureDb>, Box<dyn std::error::Error + Send + Sync>> {
+    let sql = format!("SELECT {} FROM exposures ORDER BY id", EXPOSURE_COLUMNS);
+    Ok(sqlx::query(&sql)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(map_exposure)
+        .collect())
+}
+
+pub async fn set_exposure_status(
+    pool: &PgPool,
+    id: i64,
+    status: &str,
+    last_error: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    sqlx::query(
+        "UPDATE exposures SET status = $2, last_error = $3, updated_at = NOW() WHERE id = $1",
+    )
+    .bind(id)
+    .bind(status)
+    .bind(last_error)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn set_exposure_target_ip(
+    pool: &PgPool,
+    id: i64,
+    target_ip: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    sqlx::query("UPDATE exposures SET target_ip = $2, updated_at = NOW() WHERE id = $1")
+        .bind(id)
+        .bind(target_ip)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_exposure_allowlist(
+    pool: &PgPool,
+    id: i64,
+    allow_cidrs: &[String],
+    is_public: bool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    sqlx::query(
+        "UPDATE exposures SET allow_cidrs = $2, is_public = $3, updated_at = NOW() WHERE id = $1",
+    )
+    .bind(id)
+    .bind(allow_cidrs)
+    .bind(is_public)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn delete_exposure(
+    pool: &PgPool,
+    id: i64,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    sqlx::query("DELETE FROM exposures WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Audit trail for exposures, in the same stream `nordkraft events` reads.
+pub async fn record_expose_event(
+    pool: &PgPool,
+    user_id: &str,
+    container_name: &str,
+    message: &str,
+    success: bool,
+) {
+    if let Err(e) = sqlx::query(
+        "INSERT INTO deploy_events (user_id, container_name, node_id, phase, message, success)
+         VALUES ($1, $2, 'controller', 'expose', $3, $4)",
+    )
+    .bind(user_id)
+    .bind(container_name)
+    .bind(message)
+    .bind(success)
+    .execute(pool)
+    .await
+    {
+        tracing::warn!("could not record expose event: {}", e);
+    }
 }

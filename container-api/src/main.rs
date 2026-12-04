@@ -19,6 +19,10 @@ use config::AppConfig;
 use controller::OrchestratorService;
 use models::*;
 use services::container_manager::ContainerManager;
+use services::expose::ExposeConfig;
+use services::expose_backend::{
+    EdgeLimits, PfSenseExposeBackend, PublicPortBackend, SimulatedExposeBackend,
+};
 use services::haproxy_client::{DummyHAProxyClient, HAProxyClient, HAProxyClientTrait};
 use services::nats_service::NatsService;
 use services::peer_reconciler::{self, DenyMode, PeerReconciler};
@@ -210,6 +214,70 @@ fn init_haproxy_client(_config: &AppConfig) -> Arc<dyn HAProxyClientTrait> {
         _ => {
             warn!("⚠️ Ingress enabled but pfSense API not configured");
             Arc::new(DummyHAProxyClient::new(base_domain, public_ip))
+        }
+    }
+}
+
+// ============= EXPOSE (PUBLIC TCP PORTS) INIT =============
+
+/// Resolve `nordkraft expose` settings and pick the edge backend: pfSense +
+/// HAProxy when ingress and the pfSense API are configured, a recording
+/// backend in dev mode, and "not enabled" otherwise.
+fn init_expose(
+    config: &AppConfig,
+    pfsense: &Arc<dyn PfSenseClientTrait>,
+) -> (ExposeConfig, Arc<dyn PublicPortBackend>) {
+    let cfg = ExposeConfig::from_env(config.dev_mode);
+    let simulated = || Arc::new(SimulatedExposeBackend::new()) as Arc<dyn PublicPortBackend>;
+
+    if !cfg.enabled {
+        info!("🔌 Public ports (expose) disabled");
+        return (cfg, simulated());
+    }
+    if cfg.simulated {
+        info!(
+            "🔌 Public ports (expose) enabled with a SIMULATED edge (dev mode): nothing is opened"
+        );
+        return (cfg, simulated());
+    }
+
+    let url = std::env::var("PFSENSE_API_URL").unwrap_or_default();
+    let key = std::env::var("PFSENSE_API_KEY").unwrap_or_default();
+    let wan = std::env::var("PFSENSE_WAN_INTERFACE").unwrap_or_else(|_| "wan".to_string());
+    let listen = std::env::var("EXPOSE_LISTEN_ADDRESS").unwrap_or_else(|_| format!("{}_ipv4", wan));
+    let verify = std::env::var("PFSENSE_VERIFY_SSL")
+        .map(|v| v == "true")
+        .unwrap_or(false);
+
+    match services::pfsense_client::build_http_client(verify) {
+        Ok(client) => {
+            info!(
+                "🔌 Public ports (expose) enabled: {} ports {}-{}, SNI port {}, listen {}, public: {}",
+                cfg.domain,
+                cfg.port_min,
+                cfg.port_max,
+                cfg.sni_port,
+                listen,
+                if cfg.allow_public { "allowed" } else { "off" }
+            );
+            let backend = PfSenseExposeBackend::new(
+                client,
+                url,
+                key,
+                wan,
+                listen,
+                cfg.public_ip.clone(),
+                cfg.sni_port,
+                EdgeLimits::from_env(),
+                Arc::clone(pfsense),
+            );
+            (cfg, Arc::new(backend) as Arc<dyn PublicPortBackend>)
+        }
+        Err(e) => {
+            error!("❌ Public ports (expose) DISABLED: HTTP client: {}", e);
+            let mut cfg = cfg;
+            cfg.enabled = false;
+            (cfg, simulated())
         }
     }
 }
@@ -646,6 +714,7 @@ async fn admin_purge_tenant(
     pool: &rocket::State<PgPool>,
     haproxy: &rocket::State<Arc<dyn HAProxyClientTrait>>,
     pfsense: &rocket::State<Arc<dyn PfSenseClientTrait>>,
+    expose: &rocket::State<Arc<dyn PublicPortBackend>>,
     mail: &rocket::State<services::mail_client::MailClient>,
 ) -> (rocket::http::Status, Json<serde_json::Value>) {
     use rocket::http::Status;
@@ -716,6 +785,7 @@ async fn admin_purge_tenant(
         pool: pool.inner().clone(),
         haproxy: Arc::clone(haproxy.inner()),
         pfsense: Arc::clone(pfsense.inner()),
+        expose: Arc::clone(expose.inner()),
         nats: orchestrator.nats_service.clone(),
         container_manager: Arc::clone(&app_state.container_manager),
         route_manager: Arc::clone(&app_state.route_manager),
@@ -983,6 +1053,7 @@ async fn rocket() -> _ {
     // Initialize clients
     let pfsense_client = init_pfsense_client();
     let haproxy_client = init_haproxy_client(&config);
+    let (expose_config, expose_backend) = init_expose(&config, &pfsense_client);
     let macvlan_manager = Arc::new(MacvlanManager::with_defaults());
 
     // Initialize NATS
@@ -1186,6 +1257,27 @@ async fn rocket() -> _ {
     }
 
     // =========================================================
+    // PUBLIC TCP PORTS (expose) — controller/hybrid only
+    // The exposures table is the desired state; this keeps the edge
+    // equal to it (expiry, stopped containers, moved addresses, a
+    // restored firewall, orphaned objects). See services/expose_reconciler.rs.
+    // =========================================================
+    if expose_config.enabled
+        && matches!(
+            config.mode,
+            config::OperationMode::Controller | config::OperationMode::Hybrid
+        )
+    {
+        Arc::new(services::expose_reconciler::ExposeReconciler::new(
+            db_pool.clone(),
+            Arc::clone(&expose_backend),
+            Arc::clone(&pfsense_client),
+            expose_config.clone(),
+        ))
+        .start();
+    }
+
+    // =========================================================
     // AGENT-SPECIFIC SETUP - CRITICAL FOR REBOOT SURVIVAL
     // =========================================================
 
@@ -1271,6 +1363,7 @@ async fn rocket() -> _ {
             pool: db_pool.clone(),
             haproxy: Arc::clone(&haproxy_client),
             pfsense: Arc::clone(&pfsense_client),
+            expose: Arc::clone(&expose_backend),
             nats: nats_service.clone(),
             container_manager: Arc::clone(&app_state.container_manager),
             route_manager: Arc::clone(&app_state.route_manager),
@@ -1313,6 +1406,8 @@ async fn rocket() -> _ {
         .manage(db_pool)
         .manage(mail_client)
         .manage(deletion_runner)
+        .manage(expose_config)
+        .manage(expose_backend)
         .manage(custom_domains.routes_config)
         .manage(custom_domains.challenge_store)
         .manage(custom_domains.dns_verifier)
@@ -1389,6 +1484,12 @@ async fn rocket() -> _ {
                     routes::ingress::get_ingress_status,
                     routes::ingress::list_ingress,
                     // Custom domains (BYO domain)
+                    // Public TCP ports (expose)
+                    routes::expose::create_exposure,
+                    routes::expose::list_exposures,
+                    routes::expose::container_exposures,
+                    routes::expose::update_exposure,
+                    routes::expose::remove_exposure,
                     routes::domains::add_domain,
                     routes::domains::domain_status,
                     routes::domains::verify_domain_now,
