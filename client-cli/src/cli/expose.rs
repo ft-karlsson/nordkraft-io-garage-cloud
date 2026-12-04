@@ -79,11 +79,12 @@ fn print_exposure(e: &Value) {
 /// Show the warnings and ask. In a non-interactive run without -y nothing is
 /// assumed: opening a port wider than asked is never a default.
 fn confirm_warnings(warnings: &[String], yes: bool) -> Result<bool, Box<dyn std::error::Error>> {
-    println!();
+    // Warnings go to stderr so `--json -y` leaves a clean JSON document on stdout.
+    eprintln!();
     for w in warnings {
-        println!("   {} {}", "⚠".yellow().bold(), w.yellow());
+        eprintln!("   {} {}", "⚠".yellow().bold(), w.yellow());
     }
-    println!();
+    eprintln!();
     if yes {
         return Ok(true);
     }
