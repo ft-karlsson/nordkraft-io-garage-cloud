@@ -1469,6 +1469,7 @@ async fn rocket() -> _ {
                     routes::volumes::internal_import,
                     // Node operations
                     routes::nodes::list_nodes,
+                    routes::nodes::my_nodes,
                     routes::nodes::register_node,
                     // Status & auth
                     routes::status::get_status,

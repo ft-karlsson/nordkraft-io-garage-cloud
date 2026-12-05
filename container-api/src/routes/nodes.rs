@@ -1,6 +1,7 @@
 // routes/nodes.rs - Node management routes
 use crate::config::OperationMode;
 use crate::controller::OrchestratorService;
+use crate::guards::AuthenticatedUser;
 use crate::models::NodeInfo;
 use crate::services::energy::collector::EnergyCollector;
 use chrono::{DateTime, Duration, Utc};
@@ -89,6 +90,60 @@ pub async fn list_nodes(
         })
         .collect();
     Json(serde_json::json!({ "nodes": nodes, "capacity": capacity }))
+}
+
+/// The nodes this user's containers run on, with the hardware behind them.
+/// Tenant-facing, so the selection is deliberately narrow: what the machine
+/// is (type, architecture, cores, memory, storage) and where it stands. No
+/// addresses, no capacity, no tags, and never a node the user has nothing on:
+/// where other tenants run is not this user's to know.
+#[get("/nodes/mine")]
+pub async fn my_nodes(
+    user: AuthenticatedUser,
+    pool: &rocket::State<sqlx::PgPool>,
+) -> Json<serde_json::Value> {
+    let rows = sqlx::query(
+        "SELECT n.node_id, n.name, n.location, n.garage_id, n.price_area,
+                n.hardware_type, n.architecture, n.cpu_cores, n.memory_gb, n.storage_type,
+                array_agg(c.container_name::TEXT ORDER BY c.container_name) AS containers
+         FROM containers c
+         JOIN nodes n ON n.node_id = c.node_id
+         WHERE c.user_id = $1 AND c.status != 'deleted'
+         GROUP BY n.node_id
+         ORDER BY n.node_id",
+    )
+    .bind(&user.0.id)
+    .fetch_all(pool.inner())
+    .await;
+    let rows = match rows {
+        Ok(r) => r,
+        Err(e) => {
+            return Json(serde_json::json!({
+                "error": format!("Failed to fetch nodes: {}", e)
+            }));
+        }
+    };
+    let nodes: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.get::<String, _>("node_id"),
+                "name": r.get::<Option<String>, _>("name"),
+                "location": r.get::<Option<String>, _>("location"),
+                "garage": r.get::<Option<String>, _>("garage_id"),
+                "price_area": r.get::<Option<String>, _>("price_area"),
+                "hardware": {
+                    "type": r.get::<Option<String>, _>("hardware_type"),
+                    "architecture": r.get::<Option<String>, _>("architecture"),
+                    "cpu_cores": r.get::<Option<i32>, _>("cpu_cores"),
+                    "memory_gb": r.get::<Option<i32>, _>("memory_gb"),
+                    "storage_type": r.get::<Option<String>, _>("storage_type"),
+                },
+                "containers": r.get::<Vec<String>, _>("containers"),
+            })
+        })
+        .collect();
+    Json(serde_json::json!({ "nodes": nodes }))
 }
 
 #[post("/nodes/register", data = "<node_info>")]
