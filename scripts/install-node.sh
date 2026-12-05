@@ -86,7 +86,9 @@ NERDCTL_VERSION="2.4.2"
 # Fixed size of every container's own writable layer (not the volume). See setup/VOLUME_QUOTAS.md
 ROOTFS_SIZE="${ROOTFS_SIZE:-4GiB}"
 CNI_VERSION="1.6.2"
-KATA_VERSION="3.25.0"
+# Kata 4.x ships two tarballs: kata-static-* is the Rust runtime (runtime-rs, default since
+# 4.0); kata-go-static-* is the Go shim (containerd-shim-kata-v2) this installer configures.
+KATA_VERSION="4.4.0"
 
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; BLUE='\033[0;34m'; NC='\033[0m'
 log()     { echo -e "${GREEN}[nordkraft]${NC} $1"; }
@@ -240,7 +242,7 @@ if $KATA && ! $DEV; then
     log "Installing Kata Containers ${KATA_VERSION}..."
     apt-get install -y -qq zstd
     curl -fsSL -o /tmp/kata-static.tar.zst \
-      "https://github.com/kata-containers/kata-containers/releases/download/${KATA_VERSION}/kata-static-${KATA_VERSION}-${GO_ARCH}.tar.zst"
+      "https://github.com/kata-containers/kata-containers/releases/download/${KATA_VERSION}/kata-go-static-${KATA_VERSION}-${GO_ARCH}.tar.zst"
     tar -I zstd -xf /tmp/kata-static.tar.zst -C /
     rm -f /tmp/kata-static.tar.zst
     ln -sf /opt/kata/bin/kata-runtime /usr/local/bin/
