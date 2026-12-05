@@ -6,13 +6,15 @@ HAProxy the HTTPS ingress uses (see [INGRESS_PFSENSE.md](INGRESS_PFSENSE.md)). T
 guide: `docs/guides/expose.md`. Design and reasoning: Project doc
 `claude/public-ports-design.md`.
 
-> **Status of this release (v0.3.62).** The API, CLI, MCP tools, database model, lifecycle
-> and reconciler are tested (unit tests, a database-backed reconciler test, and the whole
-> flow against a stateful fake of the pfSense REST API). The requests follow the field
-> names in the pfSense REST API package source (`pfrest/pfSense-pkg-RESTAPI`, formerly
-> `jaredhendrickson13/pfsense-api`). First contact with the real Netgate on 2026-12-05
-> (REST API v2.6.8) showed the two version limits noted in §2 and §5.1. Do the checklist
-> in §5 once before telling a customer it works.
+> **Status (v0.3.62).** The API, CLI, MCP tools, database model, lifecycle and reconciler
+> are tested (unit tests, a database-backed reconciler test, and the whole flow against a
+> stateful fake of the pfSense REST API whose field names follow the package source,
+> `pfrest/pfSense-pkg-RESTAPI`). **The §5 checklist was run on the Netgate on 2026-12-05**
+> (pfSense Plus 24.11, REST API package 2.7.7, HAProxy 2.9.11): every step passed, including
+> connections from an allowed and from a not-allowed address, a 10-minute idle `psql`
+> session, and SNI routing. The one thing not seen is the dropped connection in the
+> firewall log (the pass rules do not log and the default-block log showed no entry); the
+> drop itself was observed as a timeout. Two findings from that run are in §2 and §5.1.
 
 ---
 
@@ -35,7 +37,7 @@ table. Nothing is found by a stored pfSense id.
 
 | Object | Name | What |
 |---|---|---|
-| HAProxy frontend | `nk_sni` | created on first use: type `https` (TCP mode with ClientHello inspection), no default backend |
+| HAProxy frontend | `nk_sni` | created on first use and kept afterwards, even with no exposure left (it then closes every connection): type `https` (TCP mode with ClientHello inspection), no default backend |
 | WAN rule | description starts with `nk_sni ` | pass IPv4 TCP from `any` to the SNI port |
 | HAProxy backend | `nk_exp_<id>` | as above |
 | ACL on `nk_sni` | `nk_exp_<id>_sni` | `ssl_sni_matches <hostname>` |
@@ -83,10 +85,23 @@ The quota is `plans.max_public_ports` (default 5), per account:
 UPDATE plans SET max_public_ports = 10 WHERE id = '<plan>';
 ```
 
-**The pfSense API certificate.** The API key can rewrite the firewall. Until now the HAProxy
-client accepted any certificate. Export the pfSense web certificate and set
-`PFSENSE_CA_CERT=/etc/nordkraft/pfsense.pem`; the controller logs a warning at start while
-verification is off.
+**The pfSense API certificate.** The API key can rewrite the firewall. Until v0.3.62 the
+HAProxy client accepted any certificate. The controller now verifies it: the Netgate's
+webgui certificate is the self-signed GUI default (`CN=pfSense-69465310c6be3`, SAN
+`DNS:pfSense-69465310c6be3`, no IP address, expires 2027-01-22), so it cannot be verified
+when the API is addressed as `https://10.0.0.1:8443`. Since 2026-12-05 the controller
+(rasp2) therefore has `10.0.0.1 pfSense-69465310c6be3` in `/etc/hosts`, the certificate in
+`/etc/nordkraft/pfsense.pem`, and in `/etc/nordkraft/controller.env`:
+
+```
+PFSENSE_API_URL=https://pfSense-69465310c6be3:8443
+PFSENSE_CA_CERT=/etc/nordkraft/pfsense.pem
+```
+
+(`EnvironmentFile` wins over the unit's `Environment=PFSENSE_API_URL`.) When the GUI
+certificate is renewed or replaced, export the new one to `pfsense.pem` and, if its name
+changed, update the hosts entry and the URL; until then every pfSense call fails loudly.
+A certificate with `IP:10.0.0.1` in its SAN would make the hosts entry unnecessary.
 
 ---
 
