@@ -933,10 +933,12 @@ nordkraft status
 
 ### nodes
 
-Vis tilgængelige nodes.
+Vis tilgængelige nodes. Med `--mine` vises kun de noder dine egne containere kører på, og
+hardwaren bag dem: type, arkitektur, kerner, RAM og lager.
 
 ```bash
 nordkraft nodes
+nordkraft nodes --mine
 ```
 
 ---
