@@ -47,6 +47,30 @@ print_info() {
     say "${BLUE}ℹ${NC} $1"
 }
 
+# sudo's bare "Password:" has made more than one new customer type a password
+# for the Nordkraft account they just created (there is none). Every sudo in
+# this script uses this prompt, and says so once before the first one.
+case "$(uname -s)" in
+    Darwin*) SUDO_MACHINE="this Mac" ;;
+    *) SUDO_MACHINE="this computer" ;;
+esac
+SUDO_PROMPT="🔐 Password for ${SUDO_MACHINE} (the one you log in with): "
+SUDO_EXPLAINED=""
+explain_sudo_ahead() {
+    [ -n "$SUDO_EXPLAINED" ] && return 0
+    SUDO_EXPLAINED=1
+    # Quiet when sudo still has a cached timestamp: no prompt is coming.
+    if sudo -n -v >/dev/null 2>&1; then
+        return 0
+    fi
+    echo ""
+    say "  ${YELLOW}🔐${NC} The next step needs administrator rights for a moment."
+    say "  When asked for a password, type the one you log in to ${SUDO_MACHINE} with"
+    say "  (not a Nordkraft password, there is none), then press Enter."
+    say "  Nothing shows while you type."
+    echo ""
+}
+
 # Function to detect OS and architecture
 detect_platform() {
     local os=""
@@ -109,11 +133,14 @@ install_wireguard_tools() {
             ;;
         Linux*)
             if command_exists apt-get; then
-                sudo apt-get update -qq && sudo apt-get install -y -qq wireguard-tools
+                explain_sudo_ahead
+                sudo -p "$SUDO_PROMPT" apt-get update -qq && sudo -p "$SUDO_PROMPT" apt-get install -y -qq wireguard-tools
             elif command_exists dnf; then
-                sudo dnf install -y wireguard-tools
+                explain_sudo_ahead
+                sudo -p "$SUDO_PROMPT" dnf install -y wireguard-tools
             elif command_exists pacman; then
-                sudo pacman -S --noconfirm wireguard-tools
+                explain_sudo_ahead
+                sudo -p "$SUDO_PROMPT" pacman -S --noconfirm wireguard-tools
             else
                 print_error "Could not detect package manager. Install wireguard-tools manually."
                 exit 1
@@ -182,11 +209,12 @@ install_nordkraft() {
             print_error "sudo not available and ${INSTALL_DIR} is not writable"
             exit 1
         fi
-        if ! sudo mkdir -p "${INSTALL_DIR}"; then
+        explain_sudo_ahead
+        if ! sudo -p "$SUDO_PROMPT" mkdir -p "${INSTALL_DIR}"; then
             print_error "Could not create ${INSTALL_DIR}"
             exit 1
         fi
-        if ! sudo install -m 755 "$binary_path" "${INSTALL_DIR}/${BINARY_NAME}"; then
+        if ! sudo -p "$SUDO_PROMPT" install -m 755 "$binary_path" "${INSTALL_DIR}/${BINARY_NAME}"; then
             print_error "Could not install to ${INSTALL_DIR}/${BINARY_NAME}"
             exit 1
         fi

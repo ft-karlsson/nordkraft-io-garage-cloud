@@ -1051,6 +1051,17 @@ async fn main() {
         NON_INTERACTIVE.store(quiet, std::sync::atomic::Ordering::Relaxed);
     }
 
+    // "A newer version exists" hint: looked up alongside the command, shown
+    // after it. Never for the MCP server (stdio is the protocol), never for
+    // `update` (it reports itself), never into a pipe or `--json`.
+    let update_check = {
+        use std::io::IsTerminal;
+        let wanted = !json_output
+            && std::io::stderr().is_terminal()
+            && !matches!(cli.command, Commands::Mcp { .. } | Commands::Update { .. });
+        wanted.then(update_check::start).flatten()
+    };
+
     let result = match cli.command {
         Commands::Auth { command } => handle_auth(command, json_output).await,
         Commands::Account { command } => handle_account(command, json_output).await,
@@ -1151,12 +1162,31 @@ async fn main() {
         }
     };
 
-    if let Err(e) = result {
+    let failed = if let Err(e) = result {
         if json_output {
             println!("{}", serde_json::json!({"error": e.to_string()}));
         } else {
             eprintln!("{} {}", "Error:".red().bold(), e);
         }
+        true
+    } else {
+        false
+    };
+
+    if let Some(check) = update_check {
+        if let Some(latest) = update_check::finish(check, Duration::from_millis(800)).await {
+            eprintln!();
+            eprintln!(
+                "{} nordkraft {} is available (you have {}). Update with: {}",
+                "💡".yellow(),
+                latest.green(),
+                CURRENT_VERSION.dimmed(),
+                "nordkraft update".cyan()
+            );
+        }
+    }
+
+    if failed {
         std::process::exit(1);
     }
 }
@@ -2898,8 +2928,7 @@ async fn handle_status(json_output: bool) -> Result<(), Box<dyn std::error::Erro
 
 // ============= UPDATE HANDLER =============
 
-const GITHUB_REPO: &str = "ft-karlsson/nordkraft-io-garage-cloud";
-const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+use crate::core::update_check::{self, CURRENT_VERSION, GITHUB_REPO};
 
 #[derive(Debug, Deserialize)]
 struct GithubRelease {
@@ -2939,6 +2968,9 @@ async fn handle_update(
 
     let release: GithubRelease = response.json().await?;
     let latest_version = release.tag_name.trim_start_matches('v');
+    // An explicit check resets the daily reminder clock.
+    update_check::record(latest_version);
+    let update_available = update_check::is_newer(latest_version, CURRENT_VERSION);
 
     if json_output {
         println!(
@@ -2946,15 +2978,15 @@ async fn handle_update(
             serde_json::json!({
                 "current_version": CURRENT_VERSION,
                 "latest_version": latest_version,
-                "update_available": latest_version != CURRENT_VERSION,
+                "update_available": update_available,
                 "release_url": release.html_url
             })
         );
         return Ok(());
     }
 
-    // Compare versions
-    if latest_version == CURRENT_VERSION {
+    // Compare versions (a local build ahead of the release is "latest" too)
+    if !update_available {
         println!(
             "{} You're on the latest version ({})",
             "✅".green(),
@@ -3039,7 +3071,7 @@ async fn handle_update(
         if std::fs::rename(&new_binary, &current_exe).is_err() {
             println!("{}", "   Need sudo permission...".yellow());
 
-            let status = std::process::Command::new("sudo")
+            let status = sudo_command()
                 .args([
                     "mv",
                     new_binary.to_str().unwrap(),
@@ -3635,6 +3667,87 @@ PersistentKeepalive = 25"#
     Ok(path)
 }
 
+/// What sudo asks for. Its bare `Password:` has more than once made a new
+/// customer type something else: a password for the Nordkraft account they
+/// just created, which does not exist. The prompt is the one place every
+/// privileged step shows, so it says whose password it is. Touch ID (pam_tid)
+/// still takes over when it is enabled.
+const SUDO_PROMPT: &str = if cfg!(target_os = "macos") {
+    "🔐 Password for this Mac (the one you log in with): "
+} else {
+    "🔐 Password for this computer (your login password): "
+};
+
+/// Every `sudo` the CLI runs starts here, so the prompt text is the same
+/// everywhere (setup, connect, disconnect, reset, update).
+fn sudo_command() -> std::process::Command {
+    let mut cmd = std::process::Command::new("sudo");
+    cmd.args(["-p", SUDO_PROMPT]);
+    cmd
+}
+
+/// True when sudo will ask for a password now (no cached timestamp).
+fn sudo_will_prompt() -> bool {
+    !std::process::Command::new("sudo")
+        .args(["-n", "-v"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Said once, right before the first step that needs administrator rights,
+/// and only when a password prompt is actually coming. Nothing in
+/// non-interactive or `--json` runs.
+fn explain_sudo_ahead(what_for: &str) {
+    if non_interactive() || !sudo_will_prompt() {
+        return;
+    }
+    let machine = if cfg!(target_os = "macos") {
+        "this Mac"
+    } else {
+        "this computer"
+    };
+    println!();
+    println!(
+        "  {} {what_for} needs administrator rights for a moment.",
+        "🔐".yellow()
+    );
+    println!("  When asked for a password, type the one you log in to {machine} with");
+    println!(
+        "  {} then press Enter. (Nothing shows while you type.)",
+        "(not a Nordkraft password, there is none),".dimmed()
+    );
+    println!();
+}
+
+/// sudo's own failure text, turned into something the customer can act on.
+fn explain_sudo_error(stderr: &str) -> Option<String> {
+    let s = stderr.trim();
+    let machine = if cfg!(target_os = "macos") {
+        "this Mac"
+    } else {
+        "this computer"
+    };
+    if s.contains("incorrect password attempt") {
+        Some(format!(
+            "the password was not accepted.\n   → sudo asks for the password you log in to {machine} with,\n     not a Nordkraft password (there is none)."
+        ))
+    } else if s.contains("a password is required") || s.contains("a terminal is required") {
+        Some(format!(
+            "{s}\n   → sudo needs a terminal to ask for the password you log in to {machine} with."
+        ))
+    } else if s.contains("is not in the sudoers") || s.contains("not allowed to execute") {
+        Some(format!(
+            "{s}\n   → your user is not an administrator on {machine}; ask one to run this step."
+        ))
+    } else {
+        None
+    }
+}
+
 /// Build a `sudo wg-quick <action> <interface>` command.
 ///
 /// On macOS wg-quick(8) is `#!/usr/bin/env bash` and refuses bash < 4, while the
@@ -3646,7 +3759,7 @@ PersistentKeepalive = 25"#
 fn wg_quick_command(action: &str) -> std::process::Command {
     use std::process::Command;
 
-    let mut cmd = Command::new("sudo");
+    let mut cmd = sudo_command();
 
     if cfg!(target_os = "macos") {
         let brew_bin = Command::new("brew")
@@ -3668,6 +3781,9 @@ fn wg_quick_command(action: &str) -> std::process::Command {
 
 /// Turn wg-quick's raw stderr into something the user can act on.
 fn explain_wg_quick_error(stderr: &str) -> String {
+    if let Some(why) = explain_sudo_error(stderr) {
+        return why;
+    }
     let stderr = stderr.trim();
 
     if stderr.contains("bash 4+ required") || stderr.contains("Version mismatch") {
@@ -3689,8 +3805,6 @@ fn explain_wg_quick_error(stderr: &str) -> String {
 /// Copies config to /etc/wireguard/nordkraft.conf (root-owned) to avoid
 /// permission issues with uutils/Rust coreutils stat + AppArmor on newer Ubuntu.
 fn wg_up(config_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    use std::process::Command;
-
     // Migration: strip DNS line from existing configs — it causes systemd-resolved
     // on newer Ubuntu (25.x) to route all DNS through the tunnel, killing internet.
     if let Ok(contents) = std::fs::read_to_string(config_path) {
@@ -3717,38 +3831,40 @@ fn wg_up(config_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>
     };
     let system_conf = format!("{wg_dir}/{WG_INTERFACE}.conf");
 
+    explain_sudo_ahead("Starting WireGuard");
+
     // Ensure the WireGuard config directory exists (macOS doesn't create it)
-    let mkdir_output = Command::new("sudo")
+    let mkdir_output = sudo_command()
         .args(["mkdir", "-p", wg_dir])
         .output()
         .map_err(|e| format!("Failed to create {wg_dir}: {e}"))?;
 
     if !mkdir_output.status.success() {
         let stderr = String::from_utf8_lossy(&mkdir_output.stderr);
-        return Err(format!("Failed to create {wg_dir}: {stderr}").into());
+        let why = explain_sudo_error(&stderr).unwrap_or_else(|| stderr.trim().to_string());
+        return Err(format!("Failed to create {wg_dir}: {why}").into());
     }
 
     // Copy config to wireguard dir as root (owned by root, mode 600)
-    let cp_output = Command::new("sudo")
+    let cp_output = sudo_command()
         .args(["cp", &config_path.to_string_lossy(), &system_conf])
         .output()
         .map_err(|e| format!("Failed to copy WireGuard config: {e}"))?;
 
     if !cp_output.status.success() {
         let stderr = String::from_utf8_lossy(&cp_output.stderr);
-        return Err(format!("Failed to copy config to {system_conf}: {stderr}").into());
+        let why = explain_sudo_error(&stderr).unwrap_or_else(|| stderr.trim().to_string());
+        return Err(format!("Failed to copy config to {system_conf}: {why}").into());
     }
 
     // Ensure strict permissions (skip chown root:root on macOS — use root:wheel)
-    let _ = Command::new("sudo")
-        .args(["chmod", "600", &system_conf])
-        .output();
+    let _ = sudo_command().args(["chmod", "600", &system_conf]).output();
     if cfg!(target_os = "macos") {
-        let _ = Command::new("sudo")
+        let _ = sudo_command()
             .args(["chown", "root:wheel", &system_conf])
             .output();
     } else {
-        let _ = Command::new("sudo")
+        let _ = sudo_command()
             .args(["chown", "root:root", &system_conf])
             .output();
     }
@@ -3771,8 +3887,6 @@ fn wg_up(config_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>
 
 /// Bring WireGuard down
 fn wg_down(_config_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    use std::process::Command;
-
     let output = wg_quick_command("down")
         .output()
         .map_err(|e| format!("Failed to run wg-quick down: {e}"))?;
@@ -3794,9 +3908,7 @@ fn wg_down(_config_path: &std::path::Path) -> Result<(), Box<dyn std::error::Err
     };
     for wg_dir in wg_dirs {
         let system_conf = format!("{wg_dir}/{WG_INTERFACE}.conf");
-        let _ = Command::new("sudo")
-            .args(["rm", "-f", &system_conf])
-            .output();
+        let _ = sudo_command().args(["rm", "-f", &system_conf]).output();
     }
 
     Ok(())
@@ -3886,11 +3998,17 @@ async fn handle_setup(token: String, json_output: bool) -> Result<(), Box<dyn st
     };
     save_connection_config(&conn_config)?;
 
-    // 5. Bring WireGuard up
+    // 5. Bring WireGuard up. Everything before this is saved, so a failed
+    // password prompt must not send the customer back to a used-up token.
     if !json_output {
         println!("{}", "  Starting WireGuard...".dimmed());
     }
-    wg_up(&wg_path)?;
+    wg_up(&wg_path).map_err(|e| {
+        format!(
+            "{e}\n   Your setup is saved. Run {} to bring the tunnel up.",
+            "nordkraft connect".cyan()
+        )
+    })?;
 
     // Wait for provisioning to complete — the controller needs a few seconds
     // to register the WireGuard peer and populate routing
@@ -4417,12 +4535,11 @@ async fn handle_reset(force: bool, json_output: bool) -> Result<(), Box<dyn std:
     };
     if !json_output {
         println!("{}", "  Removing system WireGuard config...".dimmed());
+        explain_sudo_ahead("Removing the WireGuard config");
     }
     for wg_dir in wg_dirs {
         let system_conf = format!("{wg_dir}/{WG_INTERFACE}.conf");
-        let _ = std::process::Command::new("sudo")
-            .args(["rm", "-f", &system_conf])
-            .output();
+        let _ = sudo_command().args(["rm", "-f", &system_conf]).output();
     }
 
     // 3. Remove ~/.nordkraft/

@@ -52,6 +52,9 @@ Kør dette i din terminal og erstat `NKINVITE-...` med dit eget token:
 curl -fsSL https://cloud.nordkraft.io/install.sh | sh -s NKINVITE-3f7a2c1e-8b4d-4e9f-a123-456789abcdef
 ```
 
+!!! tip "Når der bliver spurgt om en adgangskode"
+    Undervejs beder `sudo` om en adgangskode for at sætte WireGuard-tunnelen op. Det er **adgangskoden til din egen Mac** (eller Linux-bruger), den du logger ind på maskinen med. Der findes ingen Nordkraft-adgangskode. Der vises ingen tegn mens du skriver; tast den og tryk Enter. Går det galt, er din opsætning gemt, og `nordkraft connect` tager den derfra uden ny token.
+
 Scriptet gør følgende automatisk:
 
 - Henter den rigtige CLI binary til din platform (macOS arm64/amd64, Linux amd64)
@@ -139,6 +142,14 @@ nordkraft update
 ```
 
 Denne kommando henter den nyeste release fra GitHub og erstatter binary'en. Din WireGuard konfiguration og dine specs i `~/.nordkraft/` bliver ikke rørt.
+
+Du behøver ikke selv holde øje: CLI'en siger til, når der findes en nyere version.
+
+```text
+💡 nordkraft 0.3.64 is available (you have 0.3.63). Update with: nordkraft update
+```
+
+Opslaget sker højst én gang i døgnet mod GitHub, sender ingen kontodata, venter aldrig på et langsomt svar og vises kun i en terminal (aldrig i `--json`, i en pipe eller i MCP-serveren). Vil du slå det helt fra: `export NORDKRAFT_NO_UPDATE_CHECK=1`.
 
 ---
 

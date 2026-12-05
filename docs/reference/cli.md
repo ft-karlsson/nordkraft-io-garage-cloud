@@ -1124,6 +1124,8 @@ nordkraft update --check
 
 Henter nyeste release og erstatter binary'en. `--check` viser kun om der er en nyere version. Din konfiguration i `~/.nordkraft/` røres ikke.
 
+CLI'en minder selv om det: findes der en nyere version, slutter enhver kommando med én linje, `💡 nordkraft X is available … Update with: nordkraft update`. Opslaget sker højst én gang i døgnet (cache i `~/.nordkraft/update-check.json`), sender ingen kontodata og vises aldrig i `--json`, i en pipe eller i MCP-serveren. `NORDKRAFT_NO_UPDATE_CHECK=1` slår det fra.
+
 ---
 
 ## Globale flag

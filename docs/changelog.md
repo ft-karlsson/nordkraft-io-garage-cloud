@@ -4,6 +4,27 @@
 
 ---
 
+## December 2026 — v0.3.64
+
+**Onboarding: hvis adgangskode, og en påmindelse når CLI'en er bagud**
+
+To gange har en ny kunde siddet fast ved `Password:` under `nordkraft setup` og tastet en
+adgangskode, der ikke findes. Prompten siger nu selv, hvad den vil have, `🔐 Password for this Mac
+(the one you log in with):`, og lige før det første trin, der kræver administratorrettigheder, står
+der én gang hvad man skal taste, og at intet vises imens. Bliver adgangskoden afvist, forklarer
+fejlen det samme i stedet for sudo's `3 incorrect password attempts`, og `setup` siger, at
+opsætningen er gemt og `nordkraft connect` tager den derfra; tokenet er allerede brugt og skal ikke
+bruges igen. Det gælder alle steder CLI'en og installationsscriptet kalder `sudo`.
+
+CLI'en siger nu også til, når der findes en nyere version: én linje efter kommandoen,
+`💡 nordkraft 0.3.65 is available (you have 0.3.64). Update with: nordkraft update`. Opslaget sker
+højst én gang i døgnet mod GitHub, sender ingen kontodata, venter højst et øjeblik og vises aldrig i
+`--json`, i en pipe eller i MCP-serveren. `NORDKRAFT_NO_UPDATE_CHECK=1` slår det fra.
+`nordkraft update` sammenligner desuden versioner numerisk, så en lokal udviklingsbygning ikke
+tilbydes en "opdatering" til en ældre udgave.
+
+---
+
 ## December 2026 — v0.3.63
 
 **Vedligehold: opdaterede afhængigheder og firewall-tjek**
