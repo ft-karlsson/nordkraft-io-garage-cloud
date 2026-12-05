@@ -12,6 +12,14 @@ pub(crate) async fn enable(
     port: u16,
     mode: &str,
 ) -> CoreResult<IngressEnableResponse> {
+    if mode.eq_ignore_ascii_case("tcp") {
+        return Err(format!(
+            "TCP has moved to `nordkraft expose` (public TCP ports with a source allowlist):\n   \
+             nordkraft expose add {} --port {} --allow <your public address>",
+            name, port
+        )
+        .into());
+    }
     let name = resolve_alias(name);
     let client = create_client()?;
     let request = IngressEnableRequest {
@@ -24,7 +32,13 @@ pub(crate) async fn enable(
     if !response.status().is_success() {
         return Err(api_error(response).await);
     }
-    Ok(response.json().await?)
+    // The controller reports failures as 200 + {"error": …}; show that
+    // message instead of a decoding error.
+    let body: serde_json::Value = response.json().await?;
+    if let Some(error) = body.get("error").and_then(|e| e.as_str()) {
+        return Err(error.to_string().into());
+    }
+    Ok(serde_json::from_value(body)?)
 }
 
 /// `DELETE /ingress/{name}/disable`. The controller's reply body is not

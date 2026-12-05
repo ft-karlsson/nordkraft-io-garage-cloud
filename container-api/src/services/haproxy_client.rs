@@ -28,7 +28,6 @@
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
 use tracing::{debug, info, warn};
 
 // ============= RESULT TYPES =============
@@ -45,13 +44,6 @@ pub struct HttpsIngressResult {
     pub backend_name: String,
     pub server_name: String,
     pub acl_name: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct TcpIngressResult {
-    pub backend_name: String,
-    pub server_name: String,
-    pub frontend_name: String,
 }
 
 /// Result of creating custom-domain routing objects (BYO domain).
@@ -108,15 +100,7 @@ pub trait HAProxyClientTrait: Send + Sync {
         acl_name: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
-    /// Create TCP ingress with dedicated port
-    async fn create_tcp_ingress(
-        &self,
-        subdomain: &str,
-        public_port: u16,
-        target_ip: &str,
-        target_port: u16,
-    ) -> Result<TcpIngressResult, Box<dyn std::error::Error + Send + Sync>>;
-
+    /// Tear down a TCP ingress created before `nordkraft expose` existed.
     async fn remove_tcp_ingress(
         &self,
         frontend_name: &str,
@@ -235,16 +219,6 @@ struct CreateServerRequest {
 }
 
 #[derive(Debug, Serialize)]
-struct CreateFrontendRequest {
-    name: String,
-    mode: String,
-    bind: String,
-    default_backend: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    description: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
 struct CreateAclRequest {
     parent_id: i64,
     name: String,
@@ -290,10 +264,12 @@ impl HAProxyClient {
         http_frontend: String,
         https_frontend: String,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let client = Client::builder()
-            .danger_accept_invalid_certs(true)
-            .timeout(Duration::from_secs(30))
-            .build()?;
+        // Same TLS policy as the firewall client (PFSENSE_VERIFY_SSL /
+        // PFSENSE_CA_CERT). This used to accept any certificate always.
+        let verify = std::env::var("PFSENSE_VERIFY_SSL")
+            .map(|v| v == "true")
+            .unwrap_or(false);
+        let client = crate::services::pfsense_client::build_http_client(verify)?;
 
         Ok(Self {
             client,
@@ -463,27 +439,6 @@ impl HAProxyClient {
     }
 
     // ============= FRONTEND OPERATIONS =============
-
-    async fn create_tcp_frontend(
-        &self,
-        name: &str,
-        port: u16,
-        backend: &str,
-        description: &str,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let request = CreateFrontendRequest {
-            name: name.to_string(),
-            mode: "tcp".to_string(),
-            bind: format!("0.0.0.0:{}", port),
-            default_backend: backend.to_string(),
-            description: Some(description.to_string()),
-        };
-
-        self.api_request("POST", "/api/v2/services/haproxy/frontend", Some(&request))
-            .await?;
-        info!("✅ Created TCP frontend: {} on port {}", name, port);
-        Ok(())
-    }
 
     async fn delete_frontend(
         &self,
@@ -1018,39 +973,6 @@ impl HAProxyClientTrait for HAProxyClient {
         Ok(())
     }
 
-    async fn create_tcp_ingress(
-        &self,
-        subdomain: &str,
-        public_port: u16,
-        target_ip: &str,
-        target_port: u16,
-    ) -> Result<TcpIngressResult, Box<dyn std::error::Error + Send + Sync>> {
-        let subdomain = subdomain.to_lowercase();
-        let full_domain = format!("{}.{}", subdomain, self.base_domain);
-        let backend_name = format!("ingress_tcp_{}", subdomain);
-        let server_name = format!("srv_{}", subdomain);
-        let frontend_name = format!("fe_tcp_{}", subdomain);
-
-        info!(
-            "🔌 Creating TCP ingress: {}:{} → {}:{}",
-            full_domain, public_port, target_ip, target_port
-        );
-
-        let backend_id = self.create_backend(&backend_name, "tcp").await?;
-        self.add_server(backend_id, &server_name, target_ip, target_port)
-            .await?;
-        let description = format!("NordKraft TCP: {}", full_domain);
-        self.create_tcp_frontend(&frontend_name, public_port, &backend_name, &description)
-            .await?;
-        self.apply().await?;
-
-        Ok(TcpIngressResult {
-            backend_name,
-            server_name,
-            frontend_name,
-        })
-    }
-
     async fn remove_tcp_ingress(
         &self,
         frontend_name: &str,
@@ -1529,25 +1451,6 @@ impl HAProxyClientTrait for DummyHAProxyClient {
             backend_name
         );
         Ok(())
-    }
-
-    async fn create_tcp_ingress(
-        &self,
-        subdomain: &str,
-        public_port: u16,
-        target_ip: &str,
-        target_port: u16,
-    ) -> Result<TcpIngressResult, Box<dyn std::error::Error + Send + Sync>> {
-        let full_domain = format!("{}.{}", subdomain, self.base_domain);
-        warn!(
-            "⚠️ HAProxy API disabled - manual config required: {}:{} → {}:{}",
-            full_domain, public_port, target_ip, target_port
-        );
-        Ok(TcpIngressResult {
-            backend_name: format!("manual_tcp_{}", subdomain),
-            server_name: format!("manual_srv_{}", subdomain),
-            frontend_name: format!("manual_fe_{}", subdomain),
-        })
     }
 
     async fn remove_tcp_ingress(

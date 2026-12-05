@@ -155,7 +155,7 @@ Then visit `https://test.yourdomain.com`. You should see the nginx welcome page 
 
 **Self-signed certificate warning on pfSense.** The `PFSENSE_API_URL` is accessed with TLS verification. If your pfSense uses a self-signed cert, you may need to disable verification in the HAProxy client config or install a trusted cert on pfSense.
 
-**TCP ingress allocates ports from a pool.** The database table `ingress_port_pool` (populated by the schema) contains the available TCP port range. The default range is 10000–10999. Firewall rules for TCP ingress are created automatically via the pfSense API.
+**Non-HTTP protocols are not ingress.** A database, a broker or a TLS endpoint with the tenant's own certificate is opened with `nordkraft expose`, which has its own setup notes: [EXPOSE.md](EXPOSE.md). `ingress enable --mode tcp` now answers with a pointer to it.
 
 ---
 

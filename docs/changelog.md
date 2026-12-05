@@ -4,6 +4,47 @@
 
 ---
 
+## December 2026 — v0.3.62
+
+**Åbne porte: `nordkraft expose`**
+
+En container kan nu få én port åbnet mod internettet til det, der ikke er HTTP: en database,
+en Kafka-broker, et TLS-endpoint med dit eget certifikat.
+
+```bash
+nordkraft expose add pg --port 5432 --allow 203.0.113.7
+# tcp.nordkraft.cloud:10042, kun for den adresse
+```
+
+Der er to tilstande. Port-tilstand giver en port for sig selv og virker med al TCP.
+SNI-tilstand (`--sni`) deler én port og ruter på hostname; containeren holder selv
+certifikatet, og platformen kan ikke læse trafikken.
+
+Platformen er privat som udgangspunkt, så en åben port skal sige, hvem der må forbinde:
+`--allow` er påkrævet. Alle andre bliver afvist i firewallen, før de når din container. Vil du
+åbne for alle, hedder det `--public`, og det skal bekræftes. `--ttl 24h` lukker porten igen af
+sig selv. Stopper du containeren, lukkes porten og åbner på samme adresse, når den starter;
+fjerner du containeren, lukkes dens porte. Op til 5 åbne porte er med i planen. Se guiden
+[Åbne porte](guides/expose.md).
+
+`nordkraft ipv6 open` har fået samme model: `--allow <IPv6>` eller `--public`. Regler, der
+allerede er åbne, er uændrede.
+
+Rettet undervejs:
+
+- `nordkraft ingress enable --mode tcp` har aldrig kunnet oprette noget (forespørgslen
+  passede ikke til firewallens API). Den peger nu på `expose`.
+- `nordkraft rm` lod en containers HTTPS-ingress stå tilbage. Nu fjernes den sammen med
+  containeren.
+- `nordkraft ipv6 ports` lod de gamle porte stå åbne, og `ipv6 close` kunne ramme en forkert
+  firewall-regel, når andre regler var blevet slettet i mellemtiden. Regler findes nu på deres
+  beskrivelse.
+
+For den, der selv driver platformen: se `setup/EXPOSE.md`. Certifikatet på pfSense-API'et kan
+nu verificeres (`PFSENSE_CA_CERT`).
+
+---
+
 ## November 2026 — v0.3.60
 
 **Energi: små tal, dansk tid, et regnskab per node**

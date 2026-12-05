@@ -25,7 +25,7 @@ use crate::core::spec::{
     load_deployment_spec, nk_path, resolve_and_load_spec, save_deployment_spec, set_field,
     unset_field, LifecycleSpec, SpecSetOutcome,
 };
-use crate::core::{aliases, containers, deploy, ingress, usage};
+use crate::core::{aliases, containers, deploy, expose, ingress, usage};
 
 type ToolResult = Result<CallToolResult, McpError>;
 
@@ -278,12 +278,60 @@ struct EnableIngressParams {
     /// Port inside the container to route to (default 80)
     #[serde(default = "default_port")]
     port: u16,
-    /// http, https or tcp (default https: auto-TLS)
+    /// http or https (default https: auto-TLS). Other protocols: open_public_port
     #[serde(default = "default_mode")]
     mode: String,
     /// Show the request that would be sent without sending it
     #[serde(default)]
     dry_run: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OpenPublicPortParams {
+    /// Container name or alias
+    name: String,
+    /// The port inside the container
+    port: u16,
+    /// Who may connect: public IPv4 addresses or CIDRs. Required. Ask the
+    /// user for these; never guess them.
+    allow: Vec<String>,
+    /// TLS passthrough on the shared port, routed by hostname (SNI). The
+    /// container must hold the certificate. Default: a dedicated port, any TCP.
+    #[serde(default)]
+    sni: bool,
+    /// Close automatically after this long, e.g. "24h" or "7d"
+    #[serde(default)]
+    ttl: Option<String>,
+    /// The user has seen and accepted the warnings a previous call returned
+    #[serde(default)]
+    confirm: bool,
+    /// Check and describe without opening anything
+    #[serde(default)]
+    dry_run: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct PublicPortAllowParams {
+    /// Container name or alias
+    name: String,
+    /// The container port (may be left out when the container has one public port)
+    #[serde(default)]
+    port: Option<u16>,
+    /// Addresses or CIDRs to add
+    #[serde(default)]
+    add: Vec<String>,
+    /// Addresses or CIDRs to remove
+    #[serde(default)]
+    remove: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ClosePublicPortParams {
+    /// Container name or alias
+    name: String,
+    /// Only this container port (default: every public port of the container)
+    #[serde(default)]
+    port: Option<u16>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -934,6 +982,157 @@ impl NordkraftMcp {
     }
 
     #[tool(
+        description = "All public TCP ports of the account: public address, container and port, who may connect (allowlist, or public), status and expiry, plus how many of the plan's ports are used.",
+        annotations(title = "List public ports", read_only_hint = true)
+    )]
+    async fn list_public_ports(&self) -> ToolResult {
+        match expose::list(None).await {
+            Ok(data) => {
+                let items: Vec<String> = data
+                    .get("exposures")
+                    .and_then(|e| e.as_array())
+                    .into_iter()
+                    .flatten()
+                    .map(|e| {
+                        format!(
+                            "{} → {}:{}",
+                            e.get("address").and_then(|a| a.as_str()).unwrap_or("?"),
+                            e.get("container").and_then(|a| a.as_str()).unwrap_or("?"),
+                            e.get("target_port").and_then(|a| a.as_u64()).unwrap_or(0)
+                        )
+                    })
+                    .collect();
+                ok(
+                    format!("{} public port(s): {}", items.len(), items.join(", ")),
+                    data,
+                )
+            }
+            Err(e) => fail_with(e),
+        }
+    }
+
+    #[tool(
+        description = "Make one TCP port of a container reachable from the internet for a protocol that is not HTTP (a database, a broker). Containers are private by default, so this needs an allowlist of the public addresses that may connect: ask the user for them. Opening a port to every address is deliberately not possible from here; the user does that themselves with `nordkraft expose add … --public`. If the reply asks for confirmation, show the warnings to the user and only then repeat with confirm=true. With dry_run=true nothing is opened.",
+        annotations(
+            title = "Open public port",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
+    async fn open_public_port(
+        &self,
+        Parameters(p): Parameters<OpenPublicPortParams>,
+    ) -> ToolResult {
+        let name = aliases::resolve_alias(&p.name);
+        if p.allow.iter().all(|a| a.trim().is_empty()) {
+            return fail(
+                "An allowlist is required: pass the public address(es) that may connect in `allow`. Ask the user which; do not guess.",
+            );
+        }
+        let ttl_seconds = match p.ttl.as_deref() {
+            Some(t) => match expose::parse_ttl(t) {
+                Ok(s) => Some(s),
+                Err(e) => return fail(e),
+            },
+            None => None,
+        };
+        let req = expose::ExposeRequest {
+            container: name.clone(),
+            port: p.port,
+            allow: p.allow,
+            public: false,
+            sni: p.sni,
+            name: None,
+            hostname: None,
+            ttl_seconds,
+            confirm: p.confirm,
+            dry_run: p.dry_run,
+        };
+        match expose::add(&req).await {
+            Ok(expose::Outcome::Done(data)) => {
+                let address = data
+                    .get("exposure")
+                    .and_then(|e| e.get("address"))
+                    .and_then(|a| a.as_str())
+                    .unwrap_or("(dry run)")
+                    .to_string();
+                ok(
+                    if p.dry_run {
+                        format!("{name}:{}: dry run — nothing opened", p.port)
+                    } else {
+                        format!("{name}:{} is reachable at {address}", p.port)
+                    },
+                    data,
+                )
+            }
+            Ok(expose::Outcome::NeedsConfirmation(warnings)) => fail(format!(
+                "Not opened. The user has to accept this first; show it to them, and repeat with confirm=true only if they agree:\n- {}",
+                warnings.join("\n- ")
+            )),
+            Err(e) => fail_with(e),
+        }
+    }
+
+    #[tool(
+        description = "Change which addresses may connect to a container's public port: add and/or remove addresses or CIDRs. The list can never become empty this way (close the port instead), and it cannot be opened to everyone from here.",
+        annotations(
+            title = "Change public port allowlist",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true
+        )
+    )]
+    async fn set_public_port_allowlist(
+        &self,
+        Parameters(p): Parameters<PublicPortAllowParams>,
+    ) -> ToolResult {
+        let name = aliases::resolve_alias(&p.name);
+        let port = match p.port {
+            Some(port) => port,
+            None => match expose::only_port(&name).await {
+                Ok(port) => port,
+                Err(e) => return fail_with(e),
+            },
+        };
+        let change = expose::AllowChange {
+            add: p.add,
+            remove: p.remove,
+            ..Default::default()
+        };
+        match expose::allow(&name, port, &change).await {
+            Ok(expose::Outcome::Done(data)) => {
+                ok(format!("{name}:{port}: allowlist updated"), data)
+            }
+            Ok(expose::Outcome::NeedsConfirmation(w)) => fail(format!(
+                "Not changed; needs the user's confirmation: {}",
+                w.join(" ")
+            )),
+            Err(e) => fail_with(e),
+        }
+    }
+
+    #[tool(
+        description = "Close a container's public TCP port (or all of them when no port is given). The container keeps running and stays reachable over the private network. Clients using the public address are cut off.",
+        annotations(
+            title = "Close public port",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true
+        )
+    )]
+    async fn close_public_port(
+        &self,
+        Parameters(p): Parameters<ClosePublicPortParams>,
+    ) -> ToolResult {
+        let name = aliases::resolve_alias(&p.name);
+        match expose::remove(&name, p.port).await {
+            Ok(data) => ok(format!("{name}: public port(s) closed"), data),
+            Err(e) => fail_with(e),
+        }
+    }
+
+    #[tool(
         description = "Remove a container and its volume. Irreversible: refuses unless confirm=true, so ask the user first. The local .nk spec and alias are kept so it can be redeployed with deploy_from_spec.",
         annotations(
             title = "Remove container",
@@ -1088,10 +1287,11 @@ pub(crate) fn spec_summaries() -> Vec<serde_json::Value> {
 
 const INSTRUCTIONS: &str = "Nordkraft Garage Cloud: containers on the user's own hosting, reached over their WireGuard tunnel. \
 Names look like app-<uuid> and are assigned by the platform; aliases are short local names. Both work everywhere. \
-Read-only tools (list_containers, inspect_container, get_logs, get_usage, get_events, list_ingress, ingress_status, suggest_port, list_specs, read_spec, diff_spec) may be called freely. \
+Read-only tools (list_containers, inspect_container, get_logs, get_usage, get_events, list_ingress, ingress_status, list_public_ports, suggest_port, list_specs, read_spec, diff_spec) may be called freely. \
 Every deploy saves a .nk spec; to change a running container, call spec_set, then diff_spec, then upgrade. \
 Mutating tools (deploy, deploy_from_spec, upgrade, enable_ingress) take dry_run=true to show what would be sent without sending it. \
 deploy requires ports; a container with no exposed port cannot be reached through ingress. \
+Containers are private by default. open_public_port exposes one TCP port (database, broker) and needs an allowlist of addresses the user gives you; opening to everyone is only possible for the user at the terminal. \
 remove_container deletes the container and its volume and refuses unless confirm=true: ask the user first. \
 If a tool fails with 'Cannot reach the API', the user's WireGuard tunnel is down: ask them to run `nordkraft connect`.";
 

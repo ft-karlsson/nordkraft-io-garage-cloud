@@ -6,6 +6,11 @@ pub mod domain_reconciler;
 pub mod domain_validation;
 pub mod energy;
 pub mod event_store;
+pub mod expose;
+pub mod expose_backend;
+#[cfg(test)]
+pub mod expose_backend_fake;
+pub mod expose_reconciler;
 pub mod haproxy_client;
 pub mod image_policy;
 pub mod macvlan_manager;

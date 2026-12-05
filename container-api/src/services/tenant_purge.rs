@@ -25,6 +25,7 @@
 use crate::routes::ingress::teardown_ingress;
 use crate::services::container_manager::ContainerManager;
 use crate::services::domain_reconciler::teardown_custom_domain;
+use crate::services::expose_backend::PublicPortBackend;
 use crate::services::haproxy_client::HAProxyClientTrait;
 use crate::services::nats_service::{NatsService, TenantPurgeRequest};
 use crate::services::pfsense_client::PfSenseClientTrait;
@@ -77,6 +78,8 @@ pub struct PurgeInventory {
     pub ingress_routes: Vec<String>,
     pub custom_domains: Vec<String>,
     pub ipv6_firewall_rules: Vec<String>,
+    /// Public TCP ports: "container:port → address".
+    pub exposures: Vec<String>,
     /// Child WireGuard peers owned by the account: "name (172.20.<slot>.<n>)".
     /// Their rows cascade from users; the reconciler removes the peers.
     pub child_peers: Vec<String>,
@@ -109,6 +112,8 @@ pub struct PurgeContext<'a> {
     pub pool: &'a PgPool,
     pub haproxy: &'a Arc<dyn HAProxyClientTrait>,
     pub pfsense: &'a Arc<dyn PfSenseClientTrait>,
+    /// The edge behind `nordkraft expose` (public TCP ports).
+    pub expose: &'a Arc<dyn PublicPortBackend>,
     pub nats: Option<&'a NatsService>,
     /// Set on a hybrid controller: this process also runs containers.
     pub local: Option<(&'a ContainerManager, &'a str)>,
@@ -218,6 +223,22 @@ pub async fn inventory(
     .fetch_all(pool)
     .await?;
 
+    let exposures: Vec<String> = sqlx::query(
+        "SELECT container_name, target_port, COALESCE(hostname, public_port::text) AS public
+         FROM exposures WHERE user_id = $1 ORDER BY id",
+    )
+    .bind(&target.user_id)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|r| {
+        let name: String = r.get("container_name");
+        let port: i32 = r.get("target_port");
+        let public: Option<String> = r.get("public");
+        format!("{}:{} → {}", name, port, public.unwrap_or_default())
+    })
+    .collect();
+
     let child_peers: Vec<String> = sqlx::query(
         "SELECT name, peer_index, status FROM tenant_peers WHERE user_id = $1 ORDER BY peer_index",
     )
@@ -259,6 +280,7 @@ pub async fn inventory(
             || !ingress_routes.is_empty()
             || !custom_domains.is_empty()
             || !ipv6_firewall_rules.is_empty()
+            || !exposures.is_empty()
         {
             return Err(
                 "account was never claimed but has containers, ingress or domains; refusing".into(),
@@ -270,6 +292,7 @@ pub async fn inventory(
             ingress_routes,
             custom_domains,
             ipv6_firewall_rules,
+            exposures,
             child_peers,
             nodes_to_confirm: Vec::new(),
             local_node: None,
@@ -282,6 +305,7 @@ pub async fn inventory(
         ingress_routes,
         custom_domains,
         ipv6_firewall_rules,
+        exposures,
         child_peers,
         nodes_to_confirm: nodes
             .into_iter()
@@ -379,13 +403,52 @@ pub async fn purge_external(
             for row in rows {
                 let name: String = row.get("container_name");
                 let rule_id: String = row.get("pfsense_rule_id");
-                match ctx.pfsense.remove_rule(&rule_id).await {
+                // By description, not by the stored id (ids are positions
+                // in the rule list and shift when other rules are deleted).
+                let _ = &rule_id;
+                match ctx
+                    .pfsense
+                    .remove_rules_for_container(&name, &user.user_id)
+                    .await
+                {
                     Ok(_) => report.ok(format!("IPv6 firewall rule for {} removed", name)),
                     Err(e) => report.fail(format!("IPv6 firewall rule for {}: {}", name, e)),
                 }
             }
         }
         Err(e) => report.fail(format!("could not list IPv6 firewall rules: {}", e)),
+    }
+
+    // 3b. Public TCP ports. The account is suspended, so nothing new can be
+    //     opened; every port is closed before its container goes.
+    match storage::list_exposures_for_user(ctx.pool, &user.user_id).await {
+        Ok(rows) => {
+            for e in &rows {
+                let warnings =
+                    crate::services::expose::teardown_edge(ctx.pool, ctx.expose, ctx.pfsense, e)
+                        .await;
+                if warnings.is_empty() {
+                    match storage::delete_exposure(ctx.pool, e.id).await {
+                        Ok(_) => report.ok(format!(
+                            "public port for {}:{} closed",
+                            e.container_name, e.target_port
+                        )),
+                        Err(err) => report.fail(format!(
+                            "public port for {}:{}: row not deleted: {}",
+                            e.container_name, e.target_port, err
+                        )),
+                    }
+                } else {
+                    report.fail(format!(
+                        "public port for {}:{}: {}",
+                        e.container_name,
+                        e.target_port,
+                        warnings.join("; ")
+                    ));
+                }
+            }
+        }
+        Err(e) => report.fail(format!("could not list public ports: {}", e)),
     }
 
     // 4. Containers, volumes and volume backups on every node.
@@ -472,6 +535,7 @@ pub async fn delete_rows(pool: &PgPool, target: &PurgeTarget) -> Result<(), BoxE
             (SELECT container_id FROM containers WHERE user_id = $1)",
         "DELETE FROM ipv6_firewall_rules WHERE user_id = $1",
         "DELETE FROM ingress_routes WHERE user_id = $1",
+        "DELETE FROM exposures WHERE user_id = $1",
         "DELETE FROM custom_domains WHERE user_id = $1",
         "DELETE FROM container_config WHERE user_id = $1",
         "DELETE FROM deploy_events WHERE user_id = $1",
@@ -524,7 +588,8 @@ mod tests {
     }
 
     // Live DB test: needs a scratch Postgres loaded with setup/schema.sql,
-    // setup/migration_custom_domains.sql and setup/migration_child_peers.sql.
+    // setup/migration_custom_domains.sql, setup/migration_child_peers.sql and
+    // setup/migration_expose.sql.
     // Never point it at a real database.
     //   PURGE_TEST_DATABASE_URL=postgres://... cargo test live_purge -- --ignored
     #[tokio::test]
@@ -575,6 +640,8 @@ mod tests {
                 "INSERT INTO custom_domains (user_id, container_id, domain, verification_token)
                     VALUES ($1, $4, $1 || '.example.com', 't')",
                 "INSERT INTO ipv6_firewall_rules (container_name, user_id) VALUES ($5, $1)",
+                "INSERT INTO exposures (user_id, container_name, target_port, mode, public_port, allow_cidrs)
+                    VALUES ($1, $5, 5432, 'port', $6 + 10000, '{203.0.113.7/32}')",
             ] {
                 sqlx::query(sql)
                     .bind(id)
@@ -597,6 +664,7 @@ mod tests {
         assert_eq!(inv.nodes_to_confirm, vec!["ry-optiplex-1".to_string()]);
         assert_eq!(inv.containers.len(), 1);
         assert_eq!(inv.custom_domains, vec!["ua.example.com".to_string()]);
+        assert_eq!(inv.exposures.len(), 1);
 
         // A user row that changed since the purge started is never deleted.
         let mut stale = target.clone();
@@ -618,6 +686,7 @@ mod tests {
             "ingress_routes WHERE user_id",
             "custom_domains WHERE user_id",
             "ipv6_firewall_rules WHERE user_id",
+            "exposures WHERE user_id",
             "garage_container_allocations WHERE user_id",
         ] {
             for (user, want) in [("ua", 0), ("ub", 1)] {

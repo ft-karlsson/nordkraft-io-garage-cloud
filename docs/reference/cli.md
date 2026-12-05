@@ -560,6 +560,101 @@ nordkraft ingress list
 
 ---
 
+## Expose kommandoer (åbne porte)
+
+Til alt, der ikke er HTTP: en database, en Kafka-broker, et TLS-endpoint med dit eget
+certifikat. Se guiden [Åbne porte](../guides/expose.md).
+
+### expose add
+
+Åbn én port i en container mod internettet.
+
+```bash
+nordkraft expose add CONTAINER --port PORT --allow ADRESSE[,ADRESSE...] [FLAG]
+```
+
+**Flag:**
+
+| Flag | Påkrævet | Beskrivelse |
+|------|----------|-------------|
+| `--port`, `-p` | Ja | Porten inde i containeren |
+| `--allow`, `-a` | Ja, eller `--public` | Hvem må forbinde: offentlige IPv4-adresser eller CIDR |
+| `--public` | – | Åben for alle adresser. Kræver bekræftelse |
+| `--sni` | Nej | TLS-passthrough på den fælles port, rutet på hostname |
+| `--name` | Nej | SNI: navnet i `<navn>.tcp.nordkraft.cloud` (ellers genereret) |
+| `--hostname` | Nej | SNI: dit eget hostname (kræver DNS-bevis) |
+| `--ttl` | Nej | Luk automatisk efter fx `30m`, `24h`, `7d` |
+| `--dry-run` | Nej | Tjek og beskriv, åbn ingenting |
+
+**Eksempel:**
+
+```bash
+nordkraft expose add pg --port 5432 --allow 203.0.113.7
+```
+
+```
+✅ Port is open
+
+   Address: tcp.nordkraft.cloud:10042
+   Target:  pg:5432
+   Status:  Open.
+   Allowed: 203.0.113.7/32
+   TLS:     none added — bytes are forwarded as they are. Use TLS in your service.
+```
+
+SNI-tilstand giver i stedet et navn på den fælles port:
+
+```bash
+nordkraft expose add kafka-0 --port 9093 --sni --name kafka-0 --allow 198.51.100.0/24
+# Address: kafka-0.tcp.nordkraft.cloud:8443
+```
+
+---
+
+### expose ls / show
+
+```bash
+nordkraft expose ls [CONTAINER]
+nordkraft expose show CONTAINER
+```
+
+```
+🔌 Public ports:
+
+   kafka-0.tcp.nordkraft.cloud:8443  →  kafka-0:9093   Open.
+      allowed: 198.51.100.0/24
+   tcp.nordkraft.cloud:10042  →  pg:5432   Open.
+      allowed: 203.0.113.7/32
+
+   2 of 5 used
+```
+
+---
+
+### expose allow
+
+Ret hvem der må forbinde. Listen kan ikke blive tom; luk porten i stedet.
+
+```bash
+nordkraft expose allow CONTAINER [--port PORT] --add ADRESSE --rm ADRESSE
+nordkraft expose allow CONTAINER --set ADRESSE,ADRESSE
+nordkraft expose allow CONTAINER --public
+```
+
+`--port` kan udelades, når containeren kun har én åben port.
+
+---
+
+### expose rm
+
+Luk en port. Uden `--port` lukkes alle containerens åbne porte.
+
+```bash
+nordkraft expose rm CONTAINER [--port PORT]
+```
+
+---
+
 ## Domain kommandoer (dit eget domæne)
 
 Se også guiden [Custom domæner & HTTPS](../guides/domains.md).

@@ -46,6 +46,7 @@ pub struct PurgeDeps {
     pub pool: PgPool,
     pub haproxy: Arc<dyn HAProxyClientTrait>,
     pub pfsense: Arc<dyn PfSenseClientTrait>,
+    pub expose: Arc<dyn crate::services::expose_backend::PublicPortBackend>,
     pub nats: Option<Arc<NatsService>>,
     pub container_manager: Arc<ContainerManager>,
     pub route_manager: Arc<StaticRouteManager>,
@@ -172,6 +173,7 @@ pub async fn execute_purge(
             pool: &deps.pool,
             haproxy: &deps.haproxy,
             pfsense: &deps.pfsense,
+            expose: &deps.expose,
             nats: deps.nats.as_deref(),
             local: deps
                 .local_node

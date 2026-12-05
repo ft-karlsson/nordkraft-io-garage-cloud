@@ -5,6 +5,7 @@
 
 use crate::controller::OrchestratorService;
 use crate::guards::AuthenticatedUser;
+use crate::services::expose::{normalize_allowlist, Family};
 use crate::services::pfsense_client::PfSenseClientTrait;
 use crate::AppState;
 use rocket::serde::json::Json;
@@ -112,10 +113,87 @@ async fn ensure_firewall_record(
     Ok(())
 }
 
+/// Who may reach the container over IPv6. Both fields are optional so an
+/// older CLI (which sends no body) keeps working: no body = any source, as
+/// before. The current CLI always says which one it means.
+#[derive(Debug, Default, rocket::serde::Deserialize)]
+pub struct Ipv6OpenRequest {
+    /// IPv6 addresses / CIDRs that may connect
+    #[serde(default)]
+    pub allow: Vec<String>,
+    /// Open to every source address
+    #[serde(default)]
+    pub public: bool,
+}
+
+/// The stored allowlist of a container's IPv6 rule (empty = any source).
+async fn get_ipv6_allowlist(
+    pool: &sqlx::PgPool,
+    container_name: &str,
+    user_id: &str,
+) -> Vec<String> {
+    sqlx::query_scalar::<_, Vec<String>>(
+        "SELECT allow_cidrs FROM ipv6_firewall_rules
+         WHERE container_name = $1 AND user_id = $2
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(container_name)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
+/// (Re)create the container's IPv6 pass rules and record them. Any rules it
+/// already has are removed first, by description — never by stored id.
+async fn write_ipv6_rules(
+    pfsense: &Arc<dyn PfSenseClientTrait>,
+    pool: &sqlx::PgPool,
+    container_name: &str,
+    user_id: &str,
+    ipv6_address: &str,
+    ports: &[u16],
+    allow: &[String],
+) -> Result<String, String> {
+    if let Err(e) = pfsense
+        .remove_rules_for_container(container_name, user_id)
+        .await
+    {
+        return Err(format!("could not remove the existing rules: {}", e));
+    }
+    let ports_i32: Vec<i32> = ports.iter().map(|&p| p as i32).collect();
+    let rule = pfsense
+        .add_container_rule_from(ipv6_address, &ports_i32, container_name, user_id, allow)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if let Err(e) = ensure_firewall_record(pool, container_name, user_id, ports).await {
+        warn!("⚠️  Failed to create firewall record: {}", e);
+    }
+    if let Err(e) = sqlx::query(
+        "UPDATE ipv6_firewall_rules
+         SET pfsense_rule_id = $1, pfsense_rule_synced = true, allow_cidrs = $4, updated_at = NOW()
+         WHERE container_name = $2 AND user_id = $3",
+    )
+    .bind(&rule.rule_id)
+    .bind(container_name)
+    .bind(user_id)
+    .bind(allow)
+    .execute(pool)
+    .await
+    {
+        warn!("⚠️  Failed to update rule ID in database: {}", e);
+    }
+    Ok(rule.rule_id)
+}
+
 /// Open IPv6 firewall for container
-#[post("/ipv6/<container_id>/open")]
+#[post("/ipv6/<container_id>/open", data = "<request>")]
 pub async fn open_ipv6_firewall(
     container_id: String,
+    request: Option<Json<Ipv6OpenRequest>>,
     user: AuthenticatedUser,
     app_state: &State<AppState>,
     orchestrator: &State<OrchestratorService>,
@@ -123,6 +201,23 @@ pub async fn open_ipv6_firewall(
     pool: &rocket::State<sqlx::PgPool>,
 ) -> Json<serde_json::Value> {
     info!("🔓 Opening IPv6 firewall for container: {}", container_id);
+
+    // Step 0: who may connect
+    let said_something = request.is_some();
+    let req = request.map(|r| r.into_inner()).unwrap_or_default();
+    if req.public && !req.allow.is_empty() {
+        return Json(serde_json::json!({
+            "error": "Give either an allowlist or --public, not both"
+        }));
+    }
+    let allow: Vec<String> = if req.allow.is_empty() {
+        Vec::new()
+    } else {
+        match normalize_allowlist(&req.allow, Family::V6) {
+            Ok(a) => a,
+            Err(e) => return Json(serde_json::json!({ "error": e.to_string() })),
+        }
+    };
 
     // Step 1: Get container and IPv6 (same way /containers does)
     let (container_name, ipv6_address) = match get_container_with_ipv6(
@@ -150,57 +245,40 @@ pub async fn open_ipv6_firewall(
             }
         };
 
-    // Step 3: Create or verify pfSense rule
-    let rule_id = if let Some(rule_id) = existing_rule_id {
-        info!("♻️  Firewall rule already exists: {}", rule_id);
-        rule_id
+    // Step 3: Create the rules, or replace them when the allowlist changed.
+    // A call that says nothing about sources (older CLI) leaves an open
+    // firewall exactly as it is.
+    let current_allow = get_ipv6_allowlist(pool.inner(), &container_name, &user.0.id).await;
+    let unchanged = existing_rule_id.is_some() && (!said_something || allow == current_allow);
+    let (rule_id, allow) = if unchanged {
+        info!("♻️  Firewall already open for {}", container_name);
+        (existing_rule_id.unwrap_or_default(), current_allow)
     } else {
         info!(
-            "🔥 Creating pfSense firewall rule for {} ports {:?}",
-            ipv6_address, exposed_ports
-        );
-
-        let ports_i32: Vec<i32> = exposed_ports.iter().map(|&p| p as i32).collect();
-
-        match (**pfsense)
-            .add_container_rule(&ipv6_address, &ports_i32, &container_name, &user.0.id)
-            .await
-        {
-            Ok(rule_info) => {
-                info!("✅ Created pfSense rule: {}", rule_info.rule_id);
-
-                // Ensure record exists and update with rule ID
-                if let Err(e) = ensure_firewall_record(
-                    pool.inner(),
-                    &container_name,
-                    &user.0.id,
-                    &exposed_ports,
-                )
-                .await
-                {
-                    warn!("⚠️  Failed to create firewall record: {}", e);
-                }
-
-                // Update with rule ID
-                if let Err(e) = sqlx::query(
-                    "UPDATE ipv6_firewall_rules 
-                     SET pfsense_rule_id = $1, pfsense_rule_synced = true, updated_at = NOW()
-                     WHERE container_name = $2 AND user_id = $3",
-                )
-                .bind(&rule_info.rule_id)
-                .bind(&container_name)
-                .bind(&user.0.id)
-                .execute(pool.inner())
-                .await
-                {
-                    warn!("⚠️  Failed to update rule ID in database: {}", e);
-                }
-
-                rule_info.rule_id
+            "🔥 Writing pfSense firewall rules for {} ports {:?} (from: {})",
+            ipv6_address,
+            exposed_ports,
+            if allow.is_empty() {
+                "any".to_string()
+            } else {
+                allow.join(",")
             }
+        );
+        match write_ipv6_rules(
+            pfsense.inner(),
+            pool.inner(),
+            &container_name,
+            &user.0.id,
+            &ipv6_address,
+            &exposed_ports,
+            &allow,
+        )
+        .await
+        {
+            Ok(id) => (id, allow),
             Err(e) => {
                 error!("❌ Failed to create pfSense rule: {}", e);
-                return Json(serde_json::json!({"error": e.to_string()}));
+                return Json(serde_json::json!({"error": e}));
             }
         }
     };
@@ -221,8 +299,14 @@ pub async fn open_ipv6_firewall(
         "ipv6_address": ipv6_address,
         "ports": exposed_ports,
         "rule_id": rule_id,
+        "public": allow.is_empty(),
+        "allow": allow,
         "access_urls": access_urls,
-        "message": "Firewall opened - container now accessible from internet via IPv6"
+        "message": if allow.is_empty() {
+            "Firewall opened - container now accessible from the whole internet via IPv6"
+        } else {
+            "Firewall opened - container now accessible via IPv6 from the allowed addresses"
+        }
     }))
 }
 
@@ -254,7 +338,7 @@ pub async fn close_ipv6_firewall(
         }
     };
 
-    // Step 2: Get rule ID from NEW table
+    // Step 2: Is anything recorded as open?
     let (_ports, rule_id, _synced) =
         match get_firewall_state(pool.inner(), &container_name, &user.0.id).await {
             Ok(state) => state,
@@ -264,23 +348,19 @@ pub async fn close_ipv6_firewall(
             }
         };
 
-    let rule_id = match rule_id {
-        Some(id) => id,
-        None => {
-            return Json(serde_json::json!({
-                "status": "already_closed",
-                "message": "No firewall rule exists for this container"
-            }));
-        }
-    };
-
-    // Step 3: Remove pfSense rule
-    info!("🔥 Removing pfSense rule: {}", rule_id);
-    match (**pfsense).remove_rule(&rule_id).await {
-        Ok(_) => {
-            info!("✅ Removed pfSense rule: {}", rule_id);
-
-            // Update NEW table
+    // Step 3: Remove the rules — found by description, not by the stored
+    // id, which is a position in the rule list and shifts whenever another
+    // rule is deleted. Runs even with nothing recorded, so a rule the
+    // database lost track of is still closed.
+    match (**pfsense)
+        .remove_rules_for_container(&container_name, &user.0.id)
+        .await
+    {
+        Ok(removed) => {
+            info!(
+                "✅ Removed {} pfSense rule(s) for {}",
+                removed, container_name
+            );
             if let Err(e) = sqlx::query(
                 "UPDATE ipv6_firewall_rules 
                  SET pfsense_rule_id = NULL, pfsense_rule_synced = false, updated_at = NOW()
@@ -292,6 +372,12 @@ pub async fn close_ipv6_firewall(
             .await
             {
                 warn!("⚠️  Failed to clear rule ID in database: {}", e);
+            }
+            if removed == 0 && rule_id.is_none() {
+                return Json(serde_json::json!({
+                    "status": "already_closed",
+                    "message": "No firewall rule exists for this container"
+                }));
             }
         }
         Err(e) => {
@@ -342,6 +428,7 @@ pub async fn get_ipv6_status(
         };
 
     let firewall_status = if rule_id.is_some() { "open" } else { "closed" };
+    let allow = get_ipv6_allowlist(pool.inner(), &container_name, &user.0.id).await;
 
     let access_urls: Vec<String> = if rule_id.is_some() {
         exposed_ports
@@ -361,6 +448,8 @@ pub async fn get_ipv6_status(
         "ipv6_address": ipv6_address,
         "exposed_ports": exposed_ports,
         "firewall_status": firewall_status,
+        "public": rule_id.is_some() && allow.is_empty(),
+        "allow": allow,
         "rule_id": rule_id,
         "pfsense_configured": synced,
         "access_urls": access_urls
@@ -417,6 +506,7 @@ pub async fn list_ipv6_allocations(
             };
 
         let firewall_status = if rule_id.is_some() { "open" } else { "closed" };
+        let allow = get_ipv6_allowlist(pool.inner(), container_name, &user.0.id).await;
 
         let access_urls: Vec<String> = if rule_id.is_some() {
             exposed_ports
@@ -436,6 +526,8 @@ pub async fn list_ipv6_allocations(
             "ipv6_address": ipv6_addr,
             "exposed_ports": exposed_ports,
             "firewall_status": firewall_status,
+            "public": rule_id.is_some() && allow.is_empty(),
+            "allow": allow,
             "rule_id": rule_id,
             "pfsense_configured": synced,
             "access_urls": access_urls
@@ -508,38 +600,26 @@ pub async fn update_ipv6_ports(
         }
     };
 
-    // Update pfSense rule
-    let ports_i32: Vec<i32> = new_ports.iter().map(|&p| p as i32).collect();
-    match (**pfsense)
-        .update_rule_ports(
-            &rule_id,
-            &ipv6_address,
-            &ports_i32,
-            &container_name,
-            &user.0.id,
-        )
-        .await
+    // Replace the rules: old ones go (by description), new ones are written
+    // for the new ports with the SAME source allowlist, and the new rule id
+    // is recorded. (This used to look the old rules up by a tracker it never
+    // stored, so the old ports stayed open.)
+    let _ = rule_id;
+    let allow = get_ipv6_allowlist(pool.inner(), &container_name, &user.0.id).await;
+    match write_ipv6_rules(
+        pfsense.inner(),
+        pool.inner(),
+        &container_name,
+        &user.0.id,
+        &ipv6_address,
+        &new_ports,
+        &allow,
+    )
+    .await
     {
-        Ok(_) => {
-            info!("✅ Updated pfSense rule ports: {:?}", new_ports);
-
-            // Update NEW table
-            if let Err(e) = sqlx::query(
-                "UPDATE ipv6_firewall_rules 
-                 SET exposed_ports = $1, updated_at = NOW()
-                 WHERE container_name = $2 AND user_id = $3",
-            )
-            .bind(&ports_i32)
-            .bind(&container_name)
-            .bind(&user.0.id)
-            .execute(pool.inner())
-            .await
-            {
-                warn!("⚠️  Failed to update ports in database: {}", e);
-            }
-        }
+        Ok(_) => info!("✅ Updated pfSense rule ports: {:?}", new_ports),
         Err(e) => {
-            return Json(serde_json::json!({"error": e.to_string()}));
+            return Json(serde_json::json!({"error": e}));
         }
     }
 

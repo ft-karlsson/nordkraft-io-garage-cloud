@@ -24,6 +24,57 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tracing::{debug, error, info, warn};
 
+/// The one HTTP client configuration for everything that talks to the pfSense
+/// REST API (firewall rules, HAProxy, expose). The API key sent on every
+/// request can rewrite the firewall, so who receives it matters:
+///
+///   PFSENSE_VERIFY_SSL=true   verify the certificate (system roots)
+///   PFSENSE_CA_CERT=/path.pem also trust this CA / self-signed certificate
+///                             (implies verification)
+///
+/// Without either, verification is off (the historical default for a
+/// self-signed pfSense on the management network) and a warning is logged.
+pub fn build_http_client(
+    verify_ssl: bool,
+) -> Result<Client, Box<dyn std::error::Error + Send + Sync>> {
+    let ca_path = std::env::var("PFSENSE_CA_CERT")
+        .ok()
+        .filter(|p| !p.is_empty());
+    let mut builder = Client::builder().timeout(Duration::from_secs(30));
+    match &ca_path {
+        Some(path) => {
+            let pem =
+                std::fs::read(path).map_err(|e| format!("PFSENSE_CA_CERT {}: {}", path, e))?;
+            let cert = reqwest::Certificate::from_pem(&pem)
+                .map_err(|e| format!("PFSENSE_CA_CERT {}: {}", path, e))?;
+            builder = builder.add_root_certificate(cert);
+        }
+        None if !verify_ssl => {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                warn!(
+                    "⚠️ pfSense API certificate is NOT verified. Set PFSENSE_CA_CERT=/path/to/pfsense.pem \
+                     (or PFSENSE_VERIFY_SSL=true) so the API key is only ever sent to the firewall."
+                );
+            });
+            builder = builder.danger_accept_invalid_certs(true);
+        }
+        None => {}
+    }
+    Ok(builder.build()?)
+}
+
+/// Description prefix of the IPv6 pass rules of one container. The rule
+/// text after it is the port (and the source, when restricted). The name is
+/// followed by " (user: …) - port ", so "app" never matches "app2".
+fn container_rule_prefix(container_name: &str, user_id: &str) -> String {
+    format!(
+        "NordKraft: {} (user: {}) - port ",
+        container_name,
+        &user_id[..8.min(user_id.len())]
+    )
+}
+
 /// Firewall rule info returned after creation
 #[derive(Debug, Clone)]
 pub struct FirewallRuleInfo {
@@ -47,19 +98,31 @@ pub trait PfSenseClientTrait: Send + Sync {
         user_id: &str,
     ) -> Result<FirewallRuleInfo, Box<dyn std::error::Error + Send + Sync>>;
 
+    /// Same as `add_container_rule`, restricted to source CIDRs (IPv6).
+    /// An empty `sources` means any source. One rule per port per source.
+    async fn add_container_rule_from(
+        &self,
+        ipv6_address: &str,
+        ports: &[i32],
+        container_name: &str,
+        user_id: &str,
+        sources: &[String],
+    ) -> Result<FirewallRuleInfo, Box<dyn std::error::Error + Send + Sync>>;
+
     async fn remove_rule(
         &self,
         rule_id: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
-    async fn update_rule_ports(
+    /// Remove every IPv6 pass rule this client created for one container,
+    /// found by DESCRIPTION, never by a stored id. Rule ids are positions in
+    /// the rule list: they shift whenever any other rule is deleted, so a
+    /// stored id can point at somebody else's rule. Returns how many went.
+    async fn remove_rules_for_container(
         &self,
-        rule_id: &str,
-        ipv6_address: &str,
-        new_ports: &[i32],
         container_name: &str,
         user_id: &str,
-    ) -> Result<FirewallRuleInfo, Box<dyn std::error::Error + Send + Sync>>;
+    ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>>;
 
     // Static route methods for IPv4 ingress
     async fn add_static_route(
@@ -143,10 +206,7 @@ impl PfSenseClient {
         wan_interface: String,
         verify_ssl: bool,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let client = Client::builder()
-            .danger_accept_invalid_certs(!verify_ssl)
-            .timeout(Duration::from_secs(30))
-            .build()?;
+        let client = build_http_client(verify_ssl)?;
 
         Ok(Self {
             client,
@@ -192,6 +252,19 @@ impl PfSenseClient {
         container_name: &str,
         user_id: &str,
     ) -> Result<FirewallRuleInfo, Box<dyn std::error::Error + Send + Sync>> {
+        self.add_container_rule_from(ipv6_address, ports, container_name, user_id, &[])
+            .await
+    }
+
+    /// One pass rule per port per allowed source (empty `sources` = any).
+    pub async fn add_container_rule_from(
+        &self,
+        ipv6_address: &str,
+        ports: &[i32],
+        container_name: &str,
+        user_id: &str,
+        sources: &[String],
+    ) -> Result<FirewallRuleInfo, Box<dyn std::error::Error + Send + Sync>> {
         if !self.is_configured() {
             return Err("pfSense API not configured".into());
         }
@@ -202,12 +275,25 @@ impl PfSenseClient {
         let mut trackers: Vec<String> = Vec::new();
         let url = format!("{}/api/v2/firewall/rule", self.base_url);
 
-        for port in ports {
+        let any = ["any".to_string()];
+        let sources: &[String] = if sources.is_empty() { &any } else { sources };
+
+        // Owned pairs: one rule per port per source.
+        let pairs: Vec<(i32, String)> = ports
+            .iter()
+            .flat_map(|p| sources.iter().map(|s| (*p, s.clone())).collect::<Vec<_>>())
+            .collect();
+
+        for (port, source) in &pairs {
             let description = format!(
-                "NordKraft: {} (user: {}) - port {}",
-                container_name,
-                &user_id[..8.min(user_id.len())],
-                port
+                "{}{}{}",
+                container_rule_prefix(container_name, user_id),
+                port,
+                if source == "any" {
+                    String::new()
+                } else {
+                    format!(" from {}", source)
+                }
             );
 
             let rule = CreateRuleRequest {
@@ -215,7 +301,7 @@ impl PfSenseClient {
                 interface: vec![self.wan_interface.clone()],
                 ipprotocol: "inet6".to_string(),
                 protocol: "tcp".to_string(),
-                source: "any".to_string(),
+                source: source.clone(),
                 destination: ipv6_address.to_string(),
                 destination_port: port.to_string(), // Single port only!
                 descr: description.clone(),
@@ -295,50 +381,68 @@ impl PfSenseClient {
         })
     }
 
-    /// Find current rule ID by tracker (trackers are persistent, IDs are not)
-    async fn find_rule_id_by_tracker(
+    /// See the trait: by description, highest id first, one apply.
+    pub async fn remove_rules_for_container(
         &self,
-        tracker: &str,
-    ) -> Result<Option<i64>, Box<dyn std::error::Error + Send + Sync>> {
-        // API v2: GET /api/v2/firewall/rules (plural with 's')
+        container_name: &str,
+        user_id: &str,
+    ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+        if !self.is_configured() {
+            return Err("pfSense API not configured".into());
+        }
+        let prefix = container_rule_prefix(container_name, user_id);
         let url = format!("{}/api/v2/firewall/rules", self.base_url);
-
         let response = self
             .client
             .get(&url)
             .header("X-API-Key", &self.api_key)
             .send()
             .await?;
-
         if !response.status().is_success() {
-            let status = response.status();
-            let text = response.text().await.unwrap_or_default();
-            return Err(format!("Failed to list rules: {} - {}", status, text).into());
+            return Err(format!("Failed to list rules: {}", response.status()).into());
         }
-
         let body: PfSenseResponse = response.json().await?;
+        let mut ids: Vec<i64> = body
+            .data
+            .and_then(|d| d.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter(|rule| {
+                rule.get("descr")
+                    .and_then(|d| d.as_str())
+                    .is_some_and(|d| d.starts_with(&prefix))
+            })
+            .filter_map(|rule| rule.get("id").and_then(|i| i.as_i64()))
+            .collect();
+        // Highest first: deleting id N shifts everything above it down.
+        ids.sort_by(|a, b| b.cmp(a));
 
-        if let Some(data) = body.data {
-            if let Some(rules) = data.as_array() {
-                for rule in rules {
-                    let rule_tracker = rule.get("tracker").and_then(|t| {
-                        t.as_str()
-                            .map(|s| s.to_string())
-                            .or_else(|| t.as_i64().map(|i| i.to_string()))
-                    });
-
-                    if rule_tracker.as_deref() == Some(tracker) {
-                        if let Some(id) = rule.get("id").and_then(|i| i.as_i64()) {
-                            debug!("Found rule with tracker {}: id={}", tracker, id);
-                            return Ok(Some(id));
-                        }
-                    }
-                }
+        let url = format!("{}/api/v2/firewall/rule", self.base_url);
+        let mut deleted = 0;
+        for id in &ids {
+            let response = self
+                .client
+                .delete(&url)
+                .header("X-API-Key", &self.api_key)
+                .query(&[("id", id.to_string().as_str()), ("apply", "false")])
+                .send()
+                .await?;
+            if response.status().is_success() {
+                deleted += 1;
+            } else {
+                let status = response.status();
+                let text = response.text().await.unwrap_or_default();
+                return Err(format!("Failed to delete rule {}: {} {}", id, status, text).into());
             }
         }
-
-        debug!("No rule found with tracker: {}", tracker);
-        Ok(None)
+        if deleted > 0 {
+            self.apply_changes().await?;
+            info!(
+                "🗑️ Removed {} pfSense rule(s) for container {}",
+                deleted, container_name
+            );
+        }
+        Ok(deleted)
     }
 
     /// Find gateway name by IP address
@@ -385,7 +489,8 @@ impl PfSenseClient {
     /// Remove firewall rule(s) by ID
     /// Handles comma-separated IDs (from multi-port rule creation)
     /// IMPORTANT: Deletes in reverse order (highest ID first) to prevent ID shifting issues
-    /// NOTE: In API v2, IDs can change! Use remove_rule_by_tracker for reliability.
+    /// NOTE: ids are positions and can change. For IPv6 container rules use
+    /// remove_rules_for_container (matches by description) instead.
     pub async fn remove_rule(
         &self,
         rule_id: &str,
@@ -451,82 +556,6 @@ impl PfSenseClient {
         }
 
         Ok(())
-    }
-
-    /// Remove firewall rule(s) by tracker (RECOMMENDED - trackers are persistent)
-    /// Handles comma-separated trackers (from multi-port rule creation)
-    pub async fn remove_rule_by_tracker(
-        &self,
-        tracker: &str,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        if !self.is_configured() {
-            return Err("pfSense API not configured".into());
-        }
-
-        // Handle comma-separated trackers (from multi-port creation)
-        let trackers: Vec<&str> = tracker
-            .split(',')
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .collect();
-
-        if trackers.is_empty() {
-            warn!("⚠️ No trackers provided to remove");
-            return Ok(());
-        }
-
-        let mut deleted_count = 0;
-
-        for t in &trackers {
-            debug!("Looking up current ID for tracker: {}", t);
-
-            match self.find_rule_id_by_tracker(t).await? {
-                Some(id) => {
-                    info!("Found rule id {} for tracker {}, deleting...", id, t);
-                    // Delete without applying (we'll apply once at the end)
-                    let url = format!("{}/api/v2/firewall/rule", self.base_url);
-                    let response = self
-                        .client
-                        .delete(&url)
-                        .header("X-API-Key", &self.api_key)
-                        .query(&[("id", id.to_string().as_str()), ("apply", "false")])
-                        .send()
-                        .await?;
-
-                    if response.status().is_success() {
-                        deleted_count += 1;
-                    }
-                }
-                None => {
-                    warn!("⚠️ No rule found with tracker {} (already deleted?)", t);
-                }
-            }
-        }
-
-        // Apply all changes at once
-        if deleted_count > 0 {
-            self.apply_changes().await?;
-            info!("🗑️ Removed {} pfSense rule(s) by tracker", deleted_count);
-        }
-
-        Ok(())
-    }
-
-    /// Update ports for an existing rule (delete + recreate)
-    pub async fn update_rule_ports(
-        &self,
-        tracker: &str,
-        ipv6_address: &str,
-        new_ports: &[i32],
-        container_name: &str,
-        user_id: &str,
-    ) -> Result<FirewallRuleInfo, Box<dyn std::error::Error + Send + Sync>> {
-        // Remove existing rule by tracker (more reliable than ID)
-        let _ = self.remove_rule_by_tracker(tracker).await;
-
-        // Create new rule with updated ports
-        self.add_container_rule(ipv6_address, new_ports, container_name, user_id)
-            .await
     }
 
     // ============= STATIC ROUTE METHODS =============
@@ -952,6 +981,18 @@ impl PfSenseClientTrait for DummyPfSenseClient {
         })
     }
 
+    async fn add_container_rule_from(
+        &self,
+        ipv6_address: &str,
+        ports: &[i32],
+        container_name: &str,
+        user_id: &str,
+        _sources: &[String],
+    ) -> Result<FirewallRuleInfo, Box<dyn std::error::Error + Send + Sync>> {
+        self.add_container_rule(ipv6_address, ports, container_name, user_id)
+            .await
+    }
+
     async fn remove_rule(
         &self,
         _rule_id: &str,
@@ -960,16 +1001,16 @@ impl PfSenseClientTrait for DummyPfSenseClient {
         Ok(())
     }
 
-    async fn update_rule_ports(
+    async fn remove_rules_for_container(
         &self,
-        _rule_id: &str,
-        ipv6_address: &str,
-        new_ports: &[i32],
         container_name: &str,
-        user_id: &str,
-    ) -> Result<FirewallRuleInfo, Box<dyn std::error::Error + Send + Sync>> {
-        self.add_container_rule(ipv6_address, new_ports, container_name, user_id)
-            .await
+        _user_id: &str,
+    ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+        warn!(
+            "⚠️ pfSense API disabled - manual cleanup required for {}!",
+            container_name
+        );
+        Ok(0)
     }
 
     async fn add_static_route(
@@ -1022,6 +1063,25 @@ impl PfSenseClientTrait for PfSenseClient {
         PfSenseClient::add_container_rule(self, ipv6_address, ports, container_name, user_id).await
     }
 
+    async fn add_container_rule_from(
+        &self,
+        ipv6_address: &str,
+        ports: &[i32],
+        container_name: &str,
+        user_id: &str,
+        sources: &[String],
+    ) -> Result<FirewallRuleInfo, Box<dyn std::error::Error + Send + Sync>> {
+        PfSenseClient::add_container_rule_from(
+            self,
+            ipv6_address,
+            ports,
+            container_name,
+            user_id,
+            sources,
+        )
+        .await
+    }
+
     async fn remove_rule(
         &self,
         rule_id: &str,
@@ -1029,23 +1089,12 @@ impl PfSenseClientTrait for PfSenseClient {
         PfSenseClient::remove_rule(self, rule_id).await
     }
 
-    async fn update_rule_ports(
+    async fn remove_rules_for_container(
         &self,
-        tracker: &str,
-        ipv6_address: &str,
-        new_ports: &[i32],
         container_name: &str,
         user_id: &str,
-    ) -> Result<FirewallRuleInfo, Box<dyn std::error::Error + Send + Sync>> {
-        PfSenseClient::update_rule_ports(
-            self,
-            tracker,
-            ipv6_address,
-            new_ports,
-            container_name,
-            user_id,
-        )
-        .await
+    ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+        PfSenseClient::remove_rules_for_container(self, container_name, user_id).await
     }
 
     async fn add_static_route(
@@ -1102,6 +1151,15 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         assert_eq!(port_str, "80,443,8080");
+    }
+
+    #[test]
+    fn container_rule_prefix_is_delimited() {
+        let p = super::container_rule_prefix("app", "0123456789abcdef");
+        assert_eq!(p, "NordKraft: app (user: 01234567) - port ");
+        assert!("NordKraft: app (user: 01234567) - port 443 from 2a05::/32".starts_with(&p));
+        assert!(!"NordKraft: app2 (user: 01234567) - port 443".starts_with(&p));
+        assert!(!"NordKraft: app (user: 99999999) - port 443".starts_with(&p));
     }
 
     #[test]
