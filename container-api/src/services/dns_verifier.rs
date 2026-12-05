@@ -18,8 +18,10 @@
 // before advancing a domain, and re-checks active domains daily.
 
 use async_trait::async_trait;
-use hickory_resolver::config::{NameServerConfigGroup, ResolverConfig, ResolverOpts};
-use hickory_resolver::TokioAsyncResolver;
+use hickory_resolver::config::{ResolverConfig, ResolverOpts, ServerGroup, CLOUDFLARE, GOOGLE};
+use hickory_resolver::net::runtime::TokioRuntimeProvider;
+use hickory_resolver::proto::rr::RData;
+use hickory_resolver::{Resolver, TokioResolver};
 use std::net::IpAddr;
 use std::time::Duration;
 use tracing::{debug, info, warn};
@@ -64,7 +66,7 @@ pub trait DnsVerifierTrait: Send + Sync {
 pub struct DnsVerifier {
     /// Public recursive resolver (Cloudflare + Google) for NS discovery and
     /// the routing check.
-    recursive: TokioAsyncResolver,
+    recursive: TokioResolver,
 }
 
 impl DnsVerifier {
@@ -75,13 +77,19 @@ impl DnsVerifier {
         // No caching — every reconciler pass must observe live DNS.
         opts.cache_size = 0;
 
-        let mut group = NameServerConfigGroup::cloudflare();
-        group.merge(NameServerConfigGroup::google());
-        let config = ResolverConfig::from_parts(None, vec![], group);
-
-        Self {
-            recursive: TokioAsyncResolver::tokio(config, opts),
+        // Cloudflare + Google over plain UDP/TCP (hickory 0.26 has no
+        // NameServerConfigGroup::merge any more: add the second set by hand).
+        let mut config = ResolverConfig::udp_and_tcp(&CLOUDFLARE);
+        for ns in GOOGLE.udp_and_tcp() {
+            config.add_name_server(ns);
         }
+
+        let recursive = Resolver::builder_with_config(config, TokioRuntimeProvider::default())
+            .with_options(opts)
+            .build()
+            .expect("recursive DNS resolver with static public servers always builds");
+
+        Self { recursive }
     }
 
     /// Discover the authoritative nameserver IPs for `domain` by walking up
@@ -93,8 +101,11 @@ impl DnsVerifier {
             match self.recursive.ns_lookup(candidate.as_str()).await {
                 Ok(ns) => {
                     let mut ips = Vec::new();
-                    for record in ns.iter() {
-                        let host = record.0.to_utf8();
+                    for record in ns.answers() {
+                        let RData::NS(ns_name) = &record.data else {
+                            continue;
+                        };
+                        let host = ns_name.0.to_utf8();
                         match self.recursive.lookup_ip(host.as_str()).await {
                             Ok(addrs) => ips.extend(addrs.iter()),
                             Err(e) => {
@@ -136,7 +147,7 @@ impl DnsVerifier {
     }
 
     /// Build a resolver that queries ONLY the given (authoritative) servers.
-    fn resolver_for(&self, ips: &[IpAddr]) -> TokioAsyncResolver {
+    fn resolver_for(&self, ips: &[IpAddr]) -> Result<TokioResolver, DnsError> {
         let mut opts = ResolverOpts::default();
         opts.timeout = Duration::from_secs(10);
         opts.attempts = 2;
@@ -144,9 +155,17 @@ impl DnsVerifier {
         // Authoritative servers answer for their zones without recursion.
         opts.recursion_desired = false;
 
-        let group = NameServerConfigGroup::from_ips_clear(ips, 53, true);
-        let config = ResolverConfig::from_parts(None, vec![], group);
-        TokioAsyncResolver::tokio(config, opts)
+        // Plain UDP/TCP on port 53; no TLS name, no DoH path.
+        let group = ServerGroup {
+            ips,
+            server_name: "",
+            path: "",
+        };
+        let config = ResolverConfig::udp_and_tcp(&group);
+        Resolver::builder_with_config(config, TokioRuntimeProvider::default())
+            .with_options(opts)
+            .build()
+            .map_err(|e| format!("authoritative resolver: {}", e).into())
     }
 
     /// Check the TXT ownership token against the authoritative servers.
@@ -163,12 +182,16 @@ impl DnsVerifier {
             Err(e) => return Ok((false, format!("NS discovery failed: {}", e))),
         };
 
-        let auth_resolver = self.resolver_for(&auth_ips);
+        let auth_resolver = self.resolver_for(&auth_ips)?;
 
         match auth_resolver.txt_lookup(record_name.as_str()).await {
             Ok(txts) => {
-                for txt in txts.iter() {
+                for record in txts.answers() {
+                    let RData::TXT(txt) = &record.data else {
+                        continue;
+                    };
                     let value: String = txt
+                        .txt_data
                         .iter()
                         .map(|part| String::from_utf8_lossy(part).to_string())
                         .collect();

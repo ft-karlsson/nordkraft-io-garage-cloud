@@ -145,7 +145,11 @@ fn init_pfsense_client() -> Arc<dyn PfSenseClientTrait> {
             match PfSenseClient::new(url, key, pfsense_interface, pfsense_verify_ssl) {
                 Ok(client) => {
                     info!("✅ pfSense API client initialized");
-                    Arc::new(client) as Arc<dyn PfSenseClientTrait>
+                    let client = Arc::new(client);
+                    // One non-blocking probe: which REST API package answers.
+                    let probe = client.clone();
+                    tokio::spawn(async move { probe.log_restapi_version().await });
+                    client as Arc<dyn PfSenseClientTrait>
                 }
                 Err(e) => {
                     warn!("⚠️ Failed to initialize pfSense client: {}", e);

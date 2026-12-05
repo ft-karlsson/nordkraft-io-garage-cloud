@@ -4,6 +4,24 @@
 
 ---
 
+## December 2026 — v0.3.63
+
+**Vedligehold: opdaterede afhængigheder og firewall-tjek**
+
+Ingen nye kommandoer i denne udgave. Server-binæren og CLI'en er bygget med opdaterede
+biblioteker efter en gennemgang af sikkerhedsmeddelelser: TLS-stakken (rustls, webpki og
+rodcertifikater), den indbyggede OpenSSL (3.6.3), HTTP-klienten (reqwest 0.12), Postgres-driveren
+(sqlx 0.8.6), NATS-klienten og DNS-opslaget til egne domæner (hickory 0.26). 39 af 42 kendte
+meddelelser er dermed lukket; de tre tilbageværende rammer kode, platformen ikke bruger.
+
+Controlleren logger nu ved start, hvilken version af firewallens REST API-pakke den taler med, og
+advarer, hvis pakken mangler (det sker ved hver pfSense-opgradering) eller afviger fra den version,
+udgaven er afprøvet mod (v2.11.1 på pfSense Plus 26.07.2). Den delte SNI-frontend til
+`nordkraft expose --sni` flyttes nu med, hvis porten ændres i konfigurationen, i stedet for at blive
+genbrugt på den gamle port. Node-installeren henter Kata Containers 4.4.0 (Go-runtime-pakken).
+
+---
+
 ## December 2026 — v0.3.62
 
 **Åbne porte: `nordkraft expose`**
