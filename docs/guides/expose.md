@@ -10,15 +10,21 @@ nordkraft expose add pg --port 5432 --allow 203.0.113.7
 ```
 
 ```
+🔌 Opening a public port for pg:5432...
 ✅ Port is open
 
    Address: tcp.nordkraft.cloud:10042
    Target:  pg:5432
-   Status:  open
+   Status:  Open.
    Allowed: 203.0.113.7/32
+   TLS:     none added — bytes are forwarded as they are. Use TLS in your service.
+
+   Your container sees connections coming from the platform's edge, not from the client's address.
+   Change who may connect: nordkraft expose allow pg --add <address>
 ```
 
-Den adresse virker fra `203.0.113.7` og ikke fra andre.
+Den adresse virker fra `203.0.113.7` og ikke fra andre. Porten `10042` vælger platformen;
+den følger containeren, så længe porten er åben.
 
 !!! tip "Brug VPN'en, hvis du kan"
     Kan den anden ende komme på din VPN, så giv den en [peer](peers.md) i stedet. Det er
@@ -52,6 +58,16 @@ nordkraft expose allow pg --rm 203.0.113.7
 nordkraft expose allow pg --set 192.0.2.44,198.51.100.0/24
 ```
 
+```
+✅ Updated
+
+   Address: tcp.nordkraft.cloud:10042
+   Target:  pg:5432
+   Status:  Open.
+   Allowed: 192.0.2.44/32, 198.51.100.0/24
+   TLS:     none added — bytes are forwarded as they are. Use TLS in your service.
+```
+
 ### Åben for alle
 
 ```bash
@@ -62,6 +78,21 @@ nordkraft expose add web-tls --port 8443 --sni --public
 bliver fundet af scannere inden for timer, og de prøver standardkodeord. Platformen kan ikke
 se, om din tjeneste kræver login. Brug det kun til noget, der er bygget til at stå på
 internettet.
+
+```
+🔌 Opening a public port for cache:6379...
+
+   ⚠ --public opens this port to EVERY address on the internet. Scanners find new ports within
+     hours and will try default and weak passwords. The platform cannot check that your service
+     authenticates its clients.
+   ⚠ Redis has no authentication by default. Set `requirepass` (or ACLs) before exposing it.
+
+Open it anyway? [y/N]
+```
+
+I et script eller uden terminal stopper kommandoen her og beder dig gentage med `-y`. Svaret
+viser bagefter `Allowed: EVERY address (public)`. Tilbage til en liste:
+`nordkraft expose allow cache --set 203.0.113.7`.
 
 ### Luk igen af sig selv
 
@@ -90,8 +121,21 @@ klienten beder om i TLS-håndtrykket. Certifikat og nøgle ligger i din containe
 
 ```bash
 nordkraft expose add kafka-0 --port 9093 --sni --name kafka-0 --allow 198.51.100.0/24
-# kafka-0.tcp.nordkraft.cloud:8443
 ```
+
+```
+🔌 Opening a public port for kafka-0:9093...
+✅ Port is open
+
+   Address: kafka-0.tcp.nordkraft.cloud:8443
+   Target:  kafka-0:9093
+   Status:  Open.
+   Allowed: 198.51.100.0/24
+   TLS:     TLS passthrough, routed by hostname (SNI). Your container holds the certificate.
+```
+
+Alle SNI-porte deler `8443`; det er navnet, der skiller dem. En klient, der beder om et andet
+navn eller slet ikke sender SNI, bliver afbrudt.
 
 Certifikatet skal passe til navnet. For `*.tcp.nordkraft.cloud`-navne betyder det dit eget CA,
 som klienterne stoler på. Vil du have et offentligt certifikat, så brug dit eget hostname:
@@ -156,6 +200,24 @@ nordkraft expose show pg       # detaljer for én container
 nordkraft expose rm pg         # luk (alle containerens porte)
 nordkraft expose rm pg --port 5432
 ```
+
+```
+$ nordkraft expose ls
+🔌 Public ports:
+
+   kafka-0.tcp.nordkraft.cloud:8443  →  kafka-0:9093   Open.
+      allowed: 198.51.100.0/24
+   tcp.nordkraft.cloud:10042  →  pg:5432   Open.
+      allowed: 192.0.2.44/32, 198.51.100.0/24
+
+   2 of 5 used
+
+$ nordkraft expose rm pg
+✅ Closed
+   tcp.nordkraft.cloud:10042
+```
+
+Alle kommandoer tager `--json`, når et script skal læse svaret.
 
 `nordkraft events` viser, hvornår en port blev åbnet, ændret og lukket.
 

@@ -590,7 +590,23 @@ nordkraft expose add CONTAINER --port PORT --allow ADRESSE[,ADRESSE...] [FLAG]
 
 ```bash
 nordkraft expose add pg --port 5432 --allow 203.0.113.7
-# Resultat: tcp.nordkraft.cloud:10042
+```
+
+```
+✅ Port is open
+
+   Address: tcp.nordkraft.cloud:10042
+   Target:  pg:5432
+   Status:  Open.
+   Allowed: 203.0.113.7/32
+   TLS:     none added — bytes are forwarded as they are. Use TLS in your service.
+```
+
+SNI-tilstand giver i stedet et navn på den fælles port:
+
+```bash
+nordkraft expose add kafka-0 --port 9093 --sni --name kafka-0 --allow 198.51.100.0/24
+# Address: kafka-0.tcp.nordkraft.cloud:8443
 ```
 
 ---
@@ -600,6 +616,17 @@ nordkraft expose add pg --port 5432 --allow 203.0.113.7
 ```bash
 nordkraft expose ls [CONTAINER]
 nordkraft expose show CONTAINER
+```
+
+```
+🔌 Public ports:
+
+   kafka-0.tcp.nordkraft.cloud:8443  →  kafka-0:9093   Open.
+      allowed: 198.51.100.0/24
+   tcp.nordkraft.cloud:10042  →  pg:5432   Open.
+      allowed: 203.0.113.7/32
+
+   2 of 5 used
 ```
 
 ---
