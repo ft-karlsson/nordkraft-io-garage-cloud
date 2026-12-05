@@ -1,21 +1,21 @@
 [package]
 name = "container-api"
-version = "0.3.62"
+version = "0.3.63"
 edition = "2021"
 
 [dependencies]
 rocket = { version = "0.5", features = ["json"] }
-rusqlite = { version = "0.31", features = ["bundled"] }
-sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid", "derive"] }
 tokio = { version = "1.0", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 uuid = { version = "1.0", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
-reqwest = { version = "0.11", features = ["json", "stream"] }
+reqwest = { version = "0.12", features = ["json", "stream"] }
 rand = "0.8"
-async-nats = "0.33"
+async-nats = "0.53"
 futures = "0.3"
 tokio-util = { version = "0.7", features = ["io"] }
 bytes = "1"
@@ -32,7 +32,7 @@ toml = "0.8"
 base64 = "0.22"
 
 # Custom domains (BYO-domain ingress): DNS verification + ACME issuance
-hickory-resolver = "0.24"
+hickory-resolver = "0.26"
 # 0.8.5+ required: 0.7 fails to deserialize Let's Encrypt challenge types
 # without a token (e.g. dns-persist-01) — hit in production Sep 2026.
 instant-acme = "0.8.5"
