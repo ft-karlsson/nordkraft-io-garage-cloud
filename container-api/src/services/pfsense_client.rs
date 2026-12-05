@@ -179,6 +179,10 @@ struct CreateStaticRouteRequest {
     disabled: bool,
 }
 
+/// REST API package version this release was verified against (2026-12-05,
+/// pfSense Plus 26.07.2). Bump when a newer package has been checked.
+pub const VERIFIED_RESTAPI_VERSION: &str = "v2.11.1";
+
 /// Response from pfSense API v2
 #[derive(Debug, Deserialize)]
 struct PfSenseResponse {
@@ -240,6 +244,75 @@ impl PfSenseClient {
         } else {
             warn!("⚠️ pfSense API connection failed: {}", response.status());
             Ok(false)
+        }
+    }
+
+    /// Log which REST API package the firewall runs, once at start. Every
+    /// pfSense system upgrade removes the (third-party) package, and a
+    /// version other than the one this code was verified against is the
+    /// first thing to check when firewall calls start failing. Never fatal.
+    pub async fn log_restapi_version(&self) {
+        let url = format!("{}/api/v2/system/restapi/version", self.base_url);
+        let response = match self
+            .client
+            .get(&url)
+            .header("X-API-Key", &self.api_key)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                warn!("⚠️ pfSense REST API not reachable at start: {}", e);
+                return;
+            }
+        };
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        let body: serde_json::Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(_) => {
+                // The GUI answers HTML on /api/v2/* when the package is gone.
+                warn!(
+                    "⚠️ pfSense answered {} with a non-JSON body on /api/v2: the REST API package \
+                     is probably not installed (it is removed by every pfSense upgrade)",
+                    status
+                );
+                return;
+            }
+        };
+        if !status.is_success() {
+            warn!(
+                "⚠️ pfSense REST API version check failed: {} {}",
+                status,
+                body.get("message").and_then(|m| m.as_str()).unwrap_or("")
+            );
+            return;
+        }
+        let data = body.get("data").cloned().unwrap_or_default();
+        let current = data
+            .get("current_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        let update_available = data
+            .get("update_available")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if current == VERIFIED_RESTAPI_VERSION {
+            info!("✅ pfSense REST API {} (verified version)", current);
+        } else {
+            warn!(
+                "⚠️ pfSense REST API {} differs from the version this release was verified \
+                 against ({}); check the schema before trusting firewall writes",
+                current, VERIFIED_RESTAPI_VERSION
+            );
+        }
+        if update_available {
+            info!(
+                "ℹ️ pfSense REST API update available: {}",
+                data.get("latest_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("?")
+            );
         }
     }
 

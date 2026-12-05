@@ -738,11 +738,40 @@ impl PfSenseExposeBackend {
         Ok(named(&frontends, SNI_FRONTEND).cloned())
     }
 
-    /// The shared SNI frontend and its (source-any) WAN rule.
+    /// The shared SNI frontend and its (source-any) WAN rule. An existing
+    /// frontend that listens on another port (EXPOSE_SNI_PORT changed since
+    /// it was created) is moved, not reused: the WAN rule below follows the
+    /// configured port, and the two must agree.
     async fn ensure_sni_frontend(&self) -> Result<(Value, bool), BoxError> {
         let mut changed = false;
         let frontend = match self.sni_frontend().await? {
-            Some(f) => f,
+            Some(existing) => {
+                let want_port = self.sni_port.to_string();
+                let listening = children(&existing, "a_extaddr").iter().any(|a| {
+                    a.get("extaddr_port")
+                        .map(|p| p.to_string().trim_matches('"').to_string())
+                        .as_deref()
+                        == Some(want_port.as_str())
+                });
+                if listening {
+                    existing
+                } else {
+                    let id = id_of(&existing).ok_or("shared SNI frontend without id")?;
+                    let mut patch =
+                        sni_frontend_body(&self.listen_address, self.sni_port, &self.limits);
+                    patch["id"] = json!(id);
+                    self.patch("/api/v2/services/haproxy/frontend", &patch)
+                        .await?;
+                    changed = true;
+                    info!(
+                        "🔌 Moved shared SNI frontend {} to port {}",
+                        SNI_FRONTEND, self.sni_port
+                    );
+                    self.sni_frontend()
+                        .await?
+                        .ok_or("shared SNI frontend missing right after update")?
+                }
+            }
             None => {
                 self.post(
                     "/api/v2/services/haproxy/frontend",
