@@ -12,6 +12,7 @@ pub(crate) mod expose;
 pub(crate) mod ingress;
 pub(crate) mod registry;
 pub(crate) mod spec;
+pub(crate) mod update_check;
 pub(crate) mod usage;
 
 /// Every core call fails with the message the terminal shows the user.
