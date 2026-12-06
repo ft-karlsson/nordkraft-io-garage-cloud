@@ -280,6 +280,7 @@ nordkraft auth whoami
 
 nordkraft status                 # Systemstatus
 nordkraft nodes                  # List cluster nodes
+nordkraft nodes --mine           # Noderne dine containere kører på, med hardware
 
 nordkraft setup NKINVITE-token   # Første gangs opsætning
 nordkraft connect                # Opret WireGuard forbindelse

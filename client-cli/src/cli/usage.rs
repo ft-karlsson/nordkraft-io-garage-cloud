@@ -1,4 +1,5 @@
-//! `nordkraft usage` and `nordkraft events` on the terminal.
+//! `nordkraft usage`, `nordkraft events` and `nordkraft nodes --mine` on the
+//! terminal.
 
 use colored::*;
 
@@ -80,6 +81,67 @@ pub(crate) async fn handle_usage(json_output: bool) -> Result<(), Box<dyn std::e
 
     println!();
     println!("   {} {} active", "Containers:".dimmed(), containers);
+
+    Ok(())
+}
+
+pub(crate) async fn handle_my_nodes(json_output: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let data = usage::my_nodes().await?;
+
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&data)?);
+        return Ok(());
+    }
+
+    let nodes = data["nodes"].as_array().cloned().unwrap_or_default();
+    if nodes.is_empty() {
+        println!("{}", "No containers, so no nodes to show.".dimmed());
+        return Ok(());
+    }
+
+    println!(
+        "{}",
+        format!("🖥️  Your containers run on {} node(s):", nodes.len())
+            .cyan()
+            .bold()
+    );
+    for node in &nodes {
+        let hw = &node["hardware"];
+        let mut parts: Vec<String> = Vec::new();
+        for key in ["type", "architecture"] {
+            if let Some(v) = hw[key].as_str() {
+                parts.push(v.to_string());
+            }
+        }
+        if let Some(c) = hw["cpu_cores"].as_i64() {
+            parts.push(format!("{c} cores"));
+        }
+        if let Some(m) = hw["memory_gb"].as_i64() {
+            parts.push(format!("{m} GB RAM"));
+        }
+        if let Some(st) = hw["storage_type"].as_str() {
+            parts.push(st.to_string());
+        }
+        if parts.is_empty() {
+            parts.push("not recorded".to_string());
+        }
+        let place: Vec<&str> = ["location", "garage", "price_area"]
+            .iter()
+            .filter_map(|k| node[*k].as_str())
+            .collect();
+
+        println!();
+        println!("   {}", node["id"].as_str().unwrap_or("?").white().bold());
+        println!("     {} {}", "Hardware:  ".dimmed(), parts.join(", "));
+        if !place.is_empty() {
+            println!("     {} {}", "Location:  ".dimmed(), place.join(" · "));
+        }
+        let containers: Vec<&str> = node["containers"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|c| c.as_str()).collect())
+            .unwrap_or_default();
+        println!("     {} {}", "Containers:".dimmed(), containers.join(", "));
+    }
 
     Ok(())
 }

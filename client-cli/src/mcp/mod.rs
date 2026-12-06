@@ -477,6 +477,58 @@ impl NordkraftMcp {
     }
 
     #[tool(
+        description = "The nodes the user's containers run on and the hardware behind each: hardware type, architecture, cpu_cores, memory_gb, storage_type, plus location, garage and electricity price area, and which of the user's containers are on it. Only nodes that host one of the user's containers are listed.",
+        annotations(title = "Get node info", read_only_hint = true)
+    )]
+    async fn get_node_info(&self) -> ToolResult {
+        match usage::my_nodes().await {
+            Ok(data) => {
+                let lines: Vec<String> = data["nodes"]
+                    .as_array()
+                    .map(|nodes| {
+                        nodes
+                            .iter()
+                            .map(|n| {
+                                let hw = &n["hardware"];
+                                let mut parts: Vec<String> = Vec::new();
+                                for key in ["type", "architecture"] {
+                                    if let Some(v) = hw[key].as_str() {
+                                        parts.push(v.to_string());
+                                    }
+                                }
+                                if let Some(c) = hw["cpu_cores"].as_i64() {
+                                    parts.push(format!("{c} cores"));
+                                }
+                                if let Some(m) = hw["memory_gb"].as_i64() {
+                                    parts.push(format!("{m} GB RAM"));
+                                }
+                                if parts.is_empty() {
+                                    parts.push("hardware not recorded".to_string());
+                                }
+                                format!(
+                                    "{} ({}): {} container(s)",
+                                    n["id"].as_str().unwrap_or("?"),
+                                    parts.join(", "),
+                                    n["containers"].as_array().map(|a| a.len()).unwrap_or(0)
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                ok(
+                    if lines.is_empty() {
+                        "No containers, so no nodes to show".to_string()
+                    } else {
+                        lines.join("; ")
+                    },
+                    data,
+                )
+            }
+            Err(e) => fail_with(e),
+        }
+    }
+
+    #[tool(
         description = "Deploy lifecycle events (pulling, pulled, created, starting, running, upgrading, failed), newest first. The place to look when a container is not running: the failed event carries the reason.",
         annotations(title = "Get events", read_only_hint = true)
     )]
@@ -1287,7 +1339,7 @@ pub(crate) fn spec_summaries() -> Vec<serde_json::Value> {
 
 const INSTRUCTIONS: &str = "Nordkraft Garage Cloud: containers on the user's own hosting, reached over their WireGuard tunnel. \
 Names look like app-<uuid> and are assigned by the platform; aliases are short local names. Both work everywhere. \
-Read-only tools (list_containers, inspect_container, get_logs, get_usage, get_events, list_ingress, ingress_status, list_public_ports, suggest_port, list_specs, read_spec, diff_spec) may be called freely. \
+Read-only tools (list_containers, inspect_container, get_logs, get_usage, get_events, get_node_info, list_ingress, ingress_status, list_public_ports, suggest_port, list_specs, read_spec, diff_spec) may be called freely. \
 Every deploy saves a .nk spec; to change a running container, call spec_set, then diff_spec, then upgrade. \
 Mutating tools (deploy, deploy_from_spec, upgrade, enable_ingress) take dry_run=true to show what would be sent without sending it. \
 deploy requires ports; a container with no exposed port cannot be reached through ingress. \

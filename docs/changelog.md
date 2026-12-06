@@ -4,6 +4,20 @@
 
 ---
 
+## December 2026 — v0.3.65
+
+**Se hardwaren bag dine containere**
+
+`nordkraft nodes --mine` viser de noder, dine containere kører på, og hvad maskinen er: type,
+arkitektur, kerner, RAM og lager, sammen med lokation, garage og elprisområde og hvilke af dine
+containere der ligger på den. MCP-serveren har fået det samme som værktøjet `get_node_info`, så din
+agent kan svare på, hvad dine ting faktisk kører på.
+
+Svaret er bevidst smalt: kun noder, hvor du selv har en container, og ingen adresser, kapacitet
+eller noget om andre kunders placering. Bag det ligger `GET /api/nodes/mine`.
+
+---
+
 ## December 2026 — v0.3.64
 
 **Onboarding: hvis adgangskode, og en påmindelse når CLI'en er bagud**

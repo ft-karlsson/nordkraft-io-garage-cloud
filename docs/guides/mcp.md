@@ -79,6 +79,7 @@ kan agenten kalde frit.
 | `get_logs` | De sidste linjer af loggen |
 | `get_usage` | Planens grænser, hvad der er brugt, og forholdet |
 | `get_events` | Deploy-hændelser, nyeste først; her står årsagen når noget fejlede |
+| `get_node_info` | De noder dine containere kører på, og hardwaren bag: type, arkitektur, kerner, RAM, lager |
 | `list_ingress`, `ingress_status` | HTTPS-ruter |
 | `suggest_port` | Den port et kendt image plejer at lytte på |
 

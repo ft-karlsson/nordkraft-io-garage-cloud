@@ -104,7 +104,11 @@ enum Commands {
         command: NetworkCommands,
     },
     /// Cluster node status
-    Nodes,
+    Nodes {
+        /// Only the nodes your containers run on, with the hardware behind them
+        #[arg(long)]
+        mine: bool,
+    },
     /// System status
     Status,
     /// CLI configuration (API endpoint — e.g. point at a local dev server)
@@ -1072,7 +1076,8 @@ async fn main() {
         Commands::Ipv6 { command } => handle_ipv6(command, json_output).await,
         Commands::Peer { command } => handle_peer(command, json_output).await,
         Commands::Network { command } => handle_network(command, json_output).await,
-        Commands::Nodes => handle_nodes(json_output).await,
+        Commands::Nodes { mine: true } => handle_my_nodes(json_output).await,
+        Commands::Nodes { mine: false } => handle_nodes(json_output).await,
         Commands::Status => handle_status(json_output).await,
         Commands::Help => {
             show_help();
