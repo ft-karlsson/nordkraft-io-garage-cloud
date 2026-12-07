@@ -4,6 +4,25 @@
 
 ---
 
+## December 2026 — v0.3.66
+
+**Besked til mig, når firewallen ikke svarer**
+
+Natten til den 6. december fornyede firewallen sit eget certifikat, og controlleren, der kun
+stoler på netop det certifikat, kunne ikke tale med den i 13 timer. Imens lå `nordkraft expose`
+og egne domæner stille: ingenting gik i stykker for kørende containere, men nye porte og nye
+domæner blev ikke sat op, og jeg opdagede det først ved næste udrulning. Det må ikke ske stille
+igen.
+
+Controlleren holder derfor nu øje med hvert kald til firewallens API. Fejler kaldene uafbrudt i
+mere end 15 minutter, får jeg én push-besked med den sidste fejl og det første, jeg skal tjekke;
+når de lykkes igen, får jeg én besked om det. Et enkelt fejlet kald eller en kort genstart af
+firewallen giver ingen besked, kun journalen. Mens firewallen ikke svarer, prøver controlleren
+selv én gang i minuttet, så både fristen og genopretningen opdages inden for et minut, også når
+ingen ellers har brug for den.
+
+---
+
 ## December 2026 — v0.3.65
 
 **Se hardwaren bag dine containere**

@@ -1366,6 +1366,9 @@ async fn rocket() -> _ {
         config.mode,
         config::OperationMode::Controller | config::OperationMode::Hybrid
     ) {
+        // One push when pfSense/HAProxy calls have failed for a quarter of an
+        // hour, one when they work again (see services/edge_health.rs).
+        services::edge_health::spawn_watchdog(Arc::clone(&pfsense_client), mail_client.clone());
         let deps = Arc::new(services::account_deletion::PurgeDeps {
             pool: db_pool.clone(),
             haproxy: Arc::clone(&haproxy_client),

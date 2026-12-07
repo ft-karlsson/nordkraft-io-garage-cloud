@@ -24,6 +24,8 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tracing::{debug, error, info, warn};
 
+use crate::services::edge_health;
+
 /// The one HTTP client configuration for everything that talks to the pfSense
 /// REST API (firewall rules, HAProxy, expose). The API key sent on every
 /// request can rewrite the firewall, so who receives it matters:
@@ -141,6 +143,11 @@ pub trait PfSenseClientTrait: Send + Sync {
         &self,
         destination: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+    /// One cheap call to the REST API so the edge-health tracker learns
+    /// whether the firewall answers again. Only the real client does
+    /// anything; the result travels through the tracker, not back here.
+    async fn probe_edge(&self) {}
 }
 
 /// pfSense API v2 client
@@ -225,17 +232,25 @@ impl PfSenseClient {
         !self.api_key.is_empty()
     }
 
+    /// Every request goes out through here: it carries the API key and its
+    /// outcome feeds the edge-health tracker (see services/edge_health.rs),
+    /// which pushes to the founder when the firewall has not answered for
+    /// a quarter of an hour.
+    async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(edge_health::watch(
+            request.header("X-API-Key", &self.api_key).send().await,
+        )?)
+    }
+
     /// Test API connectivity
     #[allow(dead_code)]
     pub async fn test_connection(&self) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let url = format!("{}/api/v2/system/version", self.base_url);
 
-        let response = self
-            .client
-            .get(&url)
-            .header("X-API-Key", &self.api_key)
-            .send()
-            .await?;
+        let response = self.send(self.client.get(&url)).await?;
 
         if response.status().is_success() {
             let body: PfSenseResponse = response.json().await?;
@@ -253,13 +268,7 @@ impl PfSenseClient {
     /// first thing to check when firewall calls start failing. Never fatal.
     pub async fn log_restapi_version(&self) {
         let url = format!("{}/api/v2/system/restapi/version", self.base_url);
-        let response = match self
-            .client
-            .get(&url)
-            .header("X-API-Key", &self.api_key)
-            .send()
-            .await
-        {
+        let response = match self.send(self.client.get(&url)).await {
             Ok(r) => r,
             Err(e) => {
                 warn!("⚠️ pfSense REST API not reachable at start: {}", e);
@@ -387,12 +396,12 @@ impl PfSenseClient {
             debug!("Creating pfSense rule for port {}: {:?}", port, rule);
 
             let response = self
-                .client
-                .post(&url)
-                .header("X-API-Key", &self.api_key)
-                .header("Content-Type", "application/json")
-                .json(&rule)
-                .send()
+                .send(
+                    self.client
+                        .post(&url)
+                        .header("Content-Type", "application/json")
+                        .json(&rule),
+                )
                 .await?;
 
             let status = response.status();
@@ -465,12 +474,7 @@ impl PfSenseClient {
         }
         let prefix = container_rule_prefix(container_name, user_id);
         let url = format!("{}/api/v2/firewall/rules", self.base_url);
-        let response = self
-            .client
-            .get(&url)
-            .header("X-API-Key", &self.api_key)
-            .send()
-            .await?;
+        let response = self.send(self.client.get(&url)).await?;
         if !response.status().is_success() {
             return Err(format!("Failed to list rules: {}", response.status()).into());
         }
@@ -494,11 +498,11 @@ impl PfSenseClient {
         let mut deleted = 0;
         for id in &ids {
             let response = self
-                .client
-                .delete(&url)
-                .header("X-API-Key", &self.api_key)
-                .query(&[("id", id.to_string().as_str()), ("apply", "false")])
-                .send()
+                .send(
+                    self.client
+                        .delete(&url)
+                        .query(&[("id", id.to_string().as_str()), ("apply", "false")]),
+                )
                 .await?;
             if response.status().is_success() {
                 deleted += 1;
@@ -526,12 +530,7 @@ impl PfSenseClient {
     ) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
         let url = format!("{}/api/v2/routing/gateways", self.base_url);
 
-        let response = self
-            .client
-            .get(&url)
-            .header("X-API-Key", &self.api_key)
-            .send()
-            .await?;
+        let response = self.send(self.client.get(&url)).await?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -596,11 +595,11 @@ impl PfSenseClient {
 
         for id in &ids {
             let response = self
-                .client
-                .delete(&url)
-                .header("X-API-Key", &self.api_key)
-                .query(&[("id", id.to_string().as_str()), ("apply", "false")]) // Don't apply until all deleted
-                .send()
+                .send(
+                    self.client
+                        .delete(&url)
+                        .query(&[("id", id.to_string().as_str()), ("apply", "false")]), // Don't apply until all deleted
+                )
                 .await?;
 
             let status = response.status();
@@ -694,12 +693,12 @@ impl PfSenseClient {
         debug!("Creating pfSense static route: {:?}", route);
 
         let response = self
-            .client
-            .post(&url)
-            .header("X-API-Key", &self.api_key)
-            .header("Content-Type", "application/json")
-            .json(&route)
-            .send()
+            .send(
+                self.client
+                    .post(&url)
+                    .header("Content-Type", "application/json")
+                    .json(&route),
+            )
             .await?;
 
         let status = response.status();
@@ -761,11 +760,11 @@ impl PfSenseClient {
         let url = format!("{}/api/v2/routing/static_route", self.base_url);
 
         let response = self
-            .client
-            .delete(&url)
-            .header("X-API-Key", &self.api_key)
-            .query(&[("id", route_id), ("apply", "true")])
-            .send()
+            .send(
+                self.client
+                    .delete(&url)
+                    .query(&[("id", route_id), ("apply", "true")]),
+            )
             .await?;
 
         let status = response.status();
@@ -832,12 +831,7 @@ impl PfSenseClient {
 
         let url = format!("{}/api/v2/routing/static_routes", self.base_url);
 
-        let response = self
-            .client
-            .get(&url)
-            .header("X-API-Key", &self.api_key)
-            .send()
-            .await?;
+        let response = self.send(self.client.get(&url)).await?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -880,12 +874,7 @@ impl PfSenseClient {
 
         let url = format!("{}/api/v2/firewall/apply", self.base_url);
 
-        let response = self
-            .client
-            .post(&url)
-            .header("X-API-Key", &self.api_key)
-            .send()
-            .await?;
+        let response = self.send(self.client.post(&url)).await?;
 
         if response.status().is_success() {
             info!("✅ Applied firewall changes");
@@ -904,12 +893,7 @@ impl PfSenseClient {
 
         let url = format!("{}/api/v2/routing/apply", self.base_url);
 
-        let response = self
-            .client
-            .post(&url)
-            .header("X-API-Key", &self.api_key)
-            .send()
-            .await?;
+        let response = self.send(self.client.post(&url)).await?;
 
         if response.status().is_success() {
             info!("✅ Applied routing changes");
@@ -932,12 +916,7 @@ impl PfSenseClient {
         // API v2: GET /api/v2/firewall/rules (plural)
         let url = format!("{}/api/v2/firewall/rules", self.base_url);
 
-        let response = self
-            .client
-            .get(&url)
-            .header("X-API-Key", &self.api_key)
-            .send()
-            .await?;
+        let response = self.send(self.client.get(&url)).await?;
 
         if !response.status().is_success() {
             return Err("Failed to list pfSense rules".into());
@@ -982,12 +961,7 @@ impl PfSenseClient {
 
         let url = format!("{}/api/v2/routing/static_routes", self.base_url);
 
-        let response = self
-            .client
-            .get(&url)
-            .header("X-API-Key", &self.api_key)
-            .send()
-            .await?;
+        let response = self.send(self.client.get(&url)).await?;
 
         if !response.status().is_success() {
             return Err("Failed to list static routes".into());
@@ -1191,6 +1165,14 @@ impl PfSenseClientTrait for PfSenseClient {
         destination: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         PfSenseClient::remove_static_route_by_destination(self, destination).await
+    }
+
+    async fn probe_edge(&self) {
+        let url = format!("{}/api/v2/system/restapi/version", self.base_url);
+        match self.send(self.client.get(&url)).await {
+            Ok(_) => debug!("Edge health probe: pfSense answered"),
+            Err(e) => debug!("Edge health probe: {}", e),
+        }
     }
 }
 

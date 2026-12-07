@@ -103,6 +103,13 @@ certificate is renewed or replaced, export the new one to `pfsense.pem` and, if 
 changed, update the hosts entry and the URL; until then every pfSense call fails loudly.
 A certificate with `IP:10.0.0.1` in its SAN would make the hosts entry unnecessary.
 
+Since v0.3.66 the controller also tells the founder: when pfSense/HAProxy calls have failed
+without a single success for more than 15 minutes it sends one ntfy push (through the signup
+backend's `/api/internal/notify`, the same path account deletion uses) with the last error
+and the hint above, and one more when calls succeed again. While calls fail it probes
+`/api/v2/system/restapi/version` once a minute; otherwise it never calls the edge on its
+own. Journal lines carry the prefix `Edge health:` (`services/edge_health.rs`).
+
 ---
 
 ## 3. DNS

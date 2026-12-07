@@ -429,7 +429,7 @@ impl PfSenseExposeBackend {
             debug!("pfSense {} {} {}", method, endpoint, b);
             req = req.json(b);
         }
-        let resp = req.send().await?;
+        let resp = crate::services::edge_health::watch(req.send().await)?;
         let status = resp.status();
         let text = resp.text().await?;
         let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);

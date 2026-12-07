@@ -308,7 +308,7 @@ impl HAProxyClient {
             request = request.header("Content-Type", "application/json").json(b);
         }
 
-        let response = request.send().await?;
+        let response = crate::services::edge_health::watch(request.send().await)?;
         let status = response.status();
         let text = response.text().await?;
 
