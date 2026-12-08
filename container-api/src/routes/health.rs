@@ -51,11 +51,16 @@ pub async fn health(
             .map(|n| (n.id, n.last_heartbeat))
             .collect(),
     };
+    // A hybrid node is the process answering: online by definition, like /api/nodes.
+    let local =
+        matches!(orchestrator.mode, OperationMode::Hybrid).then_some(orchestrator.node_id.as_str());
     let online = nodes
         .iter()
         .filter(|n| {
-            seen.get(*n)
-                .is_some_and(|t| now - *t < Duration::seconds(ONLINE_WITHIN_S))
+            local == Some(n.as_str())
+                || seen
+                    .get(*n)
+                    .is_some_and(|t| now - *t < Duration::seconds(ONLINE_WITHIN_S))
         })
         .count();
     let open_alarms = store::count_open_alarms(pool.inner()).await.unwrap_or(-1);
