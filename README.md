@@ -37,6 +37,7 @@ It runs on hardware you already own. A Raspberry Pi and an old PC are enough. An
 - **Optional HTTPS ingress** — real certificates, real domains, when you need them
 - **Bring your own domain** — point `customer1.net` at your container; verification and TLS are handled automatically (see `setup/CUSTOM_DOMAINS.md`)
 - **Watts and CO₂ per container** — every node is metered at the wall; `nordkraft energy` shows each container's share and its CO₂ from Energinet's live grid intensity (see `setup/ENERGY.md`)
+- **Monitoring built in** — every agent reports what each container uses and what state it is in, once a minute; the controller keeps minutes for a week and hours forever, and pushes one message when a node goes silent, a container crash-loops or a disk fills up, and one when it is fine again (see `setup/MONITORING.md`)
 - **An MCP server for agents** — `nordkraft mcp install` gives Claude Code, Claude Desktop or Cursor the same tools the CLI has, over the user's own WireGuard tunnel: no API key, and the agent can do exactly what the user can
 
 ---

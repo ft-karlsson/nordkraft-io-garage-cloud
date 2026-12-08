@@ -264,6 +264,34 @@ pub struct NodeMetrics {
     pub rootfs_total_mb: Option<u64>,
     #[serde(default)]
     pub rootfs_free_mb: Option<u64>,
+    // Monitoring Foundation (setup/MONITORING.md). All optional so agents and
+    // controllers of different versions keep understanding each other.
+    /// `/proc/loadavg`.
+    #[serde(default)]
+    pub load_1: Option<f64>,
+    #[serde(default)]
+    pub load_5: Option<f64>,
+    #[serde(default)]
+    pub load_15: Option<f64>,
+    /// `/proc/meminfo` MemTotal and MemAvailable, MB.
+    #[serde(default)]
+    pub mem_total_mb: Option<u64>,
+    #[serde(default)]
+    pub mem_available_mb: Option<u64>,
+    /// Cumulative byte counters of the node's uplink (AGENT_INTERFACE).
+    #[serde(default)]
+    pub uplink_rx_bytes: Option<u64>,
+    #[serde(default)]
+    pub uplink_tx_bytes: Option<u64>,
+    #[serde(default)]
+    pub agent_version: Option<String>,
+    /// The last containerd scan succeeded recently.
+    #[serde(default)]
+    pub containerd_ok: Option<bool>,
+    /// The state of every container on the node, from the last scan. The
+    /// controller diffs consecutive snapshots; a lost heartbeat costs nothing.
+    #[serde(default)]
+    pub containers: Option<Vec<crate::services::monitoring::ContainerState>>,
 }
 
 /// Rich container data from `nerdctl inspect` on the agent
@@ -1189,7 +1217,9 @@ impl NatsService {
         Ok(())
     }
 
-    pub async fn start_heartbeat_task(&self, interval_seconds: u64) {
+    /// `uplink_iface` is the interface whose byte counters ride along
+    /// (AGENT_INTERFACE); empty means none.
+    pub async fn start_heartbeat_task(&self, interval_seconds: u64, uplink_iface: String) {
         if self.is_controller {
             return;
         }
@@ -1202,8 +1232,11 @@ impl NatsService {
                 interval.tick().await;
 
                 // Disk capacity of the volumes and rootfs filesystems: the
-                // controller places containers by it.
-                let metrics = Some(crate::services::node_capacity::collect());
+                // controller places containers by it. Then the node's own
+                // numbers and the container state snapshot (monitoring).
+                let mut m = crate::services::node_capacity::collect();
+                crate::services::monitoring::fill_heartbeat(&mut m, &uplink_iface);
+                let metrics = Some(m);
 
                 if let Err(e) = nats_service
                     .send_heartbeat("online".to_string(), metrics)

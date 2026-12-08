@@ -102,6 +102,9 @@ impl OrchestratorService {
         if let Some(m) = metrics {
             let cap = crate::services::node_capacity::NodeCapacity::from_metrics(&m, timestamp);
             self.capacity.write().await.insert(node_id.to_string(), cap);
+            // Monitoring: node row and container state diff (controller only;
+            // a no-op where no ingest is installed).
+            crate::services::monitoring::ingest::on_heartbeat(node_id, timestamp, &m);
         }
     }
 
@@ -434,7 +437,8 @@ impl OrchestratorService {
         };
 
         self.spawn_agent_registration(nats);
-        nats.start_heartbeat_task(30).await;
+        nats.start_heartbeat_task(30, self.config.agent_interface.clone())
+            .await;
         self.spawn_agent_subscriptions(nats);
     }
 

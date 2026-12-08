@@ -1186,6 +1186,27 @@ async fn rocket() -> _ {
     }
 
     // =========================================================
+    // MONITORING — node and container telemetry, state changes, alarms
+    // (services/monitoring, setup/MONITORING.md). Controller: ingest the
+    // agents' samples and heartbeat snapshots, roll up hourly. The alarm
+    // evaluator starts below, once the owner notify client exists.
+    // =========================================================
+    let mut monitoring_ingest: Option<Arc<services::monitoring::ingest::Ingest>> = None;
+    if config.monitoring_enabled {
+        if let Some(nats) = &nats_service {
+            if nats.is_controller() {
+                let ingest = services::monitoring::ingest::Ingest::install(db_pool.clone()).await;
+                Arc::clone(&ingest).start(nats.get_client().clone()).await;
+                services::monitoring::spawn_rollup(
+                    db_pool.clone(),
+                    std::time::Duration::from_secs(600),
+                );
+                monitoring_ingest = Some(ingest);
+            }
+        }
+    }
+
+    // =========================================================
     // CUSTOM DOMAINS (BYO domain) — controller/hybrid only
     // 1. Spawn the dedicated ACME challenge listener (second socket in
     //    THIS process — one binary, two binds; the main API stays
@@ -1338,6 +1359,20 @@ async fn rocket() -> _ {
         }
     }
 
+    // Monitoring: container state snapshot for the heartbeat and one
+    // telemetry sample per minute. Any node that runs containers.
+    if config.monitoring_enabled && config.mode.is_agent() {
+        if let Some(nats) = &nats_service {
+            services::monitoring::sampler::Sampler {
+                exec: Arc::clone(&app_state.exec),
+                nats: nats.get_client().clone(),
+                node_id: config.node_id.clone(),
+                interval: std::time::Duration::from_secs(config.monitoring_sample_interval_seconds),
+            }
+            .spawn();
+        }
+    }
+
     // Lifecycle reaper — any node that runs containers (agent / hybrid / dev)
     if config.mode.is_agent() {
         let pool_for_reaper = if matches!(config.mode, config::OperationMode::Hybrid) {
@@ -1369,6 +1404,17 @@ async fn rocket() -> _ {
         // One push when pfSense/HAProxy calls have failed for a quarter of an
         // hour, one when they work again (see services/edge_health.rs).
         services::edge_health::spawn_watchdog(Arc::clone(&pfsense_client), mail_client.clone());
+        // Monitoring alarms: one push when a condition opens, one when it
+        // closes (services/monitoring/alarms.rs).
+        if let Some(ingest) = &monitoring_ingest {
+            services::monitoring::alarms::spawn(
+                db_pool.clone(),
+                Arc::clone(ingest),
+                mail_client.clone(),
+                std::time::Duration::from_secs(60),
+                config.monitoring_alerts,
+            );
+        }
         let deps = Arc::new(services::account_deletion::PurgeDeps {
             pool: db_pool.clone(),
             haproxy: Arc::clone(&haproxy_client),
@@ -1434,6 +1480,7 @@ async fn rocket() -> _ {
                 "/api",
                 routes![
                     routes::status::get_status,
+                    routes::health::health,
                     routes::nodes::list_nodes,
                     // exec/shell/wait: the controller relays user requests here
                     routes::stream::internal_stream,
@@ -1476,6 +1523,7 @@ async fn rocket() -> _ {
                     routes::nodes::register_node,
                     // Status & auth
                     routes::status::get_status,
+                    routes::health::health,
                     routes::status::verify_auth,
                     routes::status::get_network_info,
                     // Own account: status, deletion with emailed code, restore
