@@ -110,6 +110,13 @@ and the hint above, and one more when calls succeed again. While calls fail it p
 `/api/v2/system/restapi/version` once a minute; otherwise it never calls the edge on its
 own. Journal lines carry the prefix `Edge health:` (`services/edge_health.rs`).
 
+The usual fix (new `pfsense.pem`, restart) would lose the "back" push, since the tracker is
+in memory. So the Down push also writes a marker, `edge-health.json` in the unit's working
+directory (`/opt/garage-cloud` on the controller), or in `$STATE_DIRECTORY`, or at
+`EDGE_HEALTH_STATE=/path.json`; `EDGE_HEALTH_STATE=` (empty) turns it off. The marker is
+read at the next start and removed when the first successful call sends "Netgate edge
+back", with the real outage duration. Delete it by hand only if you never want that push.
+
 ---
 
 ## 3. DNS

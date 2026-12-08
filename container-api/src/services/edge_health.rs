@@ -23,10 +23,18 @@
 // be noticed up to 25 minutes in and a recovery only on the next call. The
 // watchdog spawned from main closes that gap: while the tracker is failing,
 // and only then, it probes the REST API version endpoint once a minute.
+//
+// The usual fix for the certificate case is to change PFSENSE_CA_CERT and
+// restart container-api, which would lose the "alerted" flag and with it the
+// "back" push. So the Down push also leaves a small marker file (see
+// `state_path`), read again at start: the first successful call of the new
+// process then sends the recovery, with the real outage duration.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
@@ -110,6 +118,22 @@ impl EdgeHealth {
         })
     }
 
+    /// A `Down` was pushed by an earlier process (marker on disk) and no
+    /// recovery followed. Carry the outage over: the next success reports
+    /// `Recovered` measured from `down_since`, and no second `Down` is sent.
+    pub fn restore(&self, down_since: Instant, failures: u32, last_error: &str) {
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        s.first_failure = Some(match s.first_failure {
+            Some(f) if f < down_since => f,
+            _ => down_since,
+        });
+        s.failures = s.failures.saturating_add(failures);
+        s.alerted = true;
+        if s.last_error.is_none() {
+            s.last_error = Some(last_error.to_string());
+        }
+    }
+
     /// True between the first failure of a run and the next success.
     pub fn is_failing(&self) -> bool {
         self.state
@@ -126,6 +150,106 @@ impl EdgeHealth {
 
 static EDGE: EdgeHealth = EdgeHealth::new(ALERT_AFTER);
 static NOTIFIER: OnceLock<mpsc::UnboundedSender<Transition>> = OnceLock::new();
+/// Where the Down marker lives; `None` once the watchdog decided not to
+/// persist (EDGE_HEALTH_STATE set but empty), unset in agents and tests.
+static STATE_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// What a pushed `Down` leaves on disk until the recovery is pushed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Marker {
+    pub down_since_unix: u64,
+    pub alerted_unix: u64,
+    pub failures: u32,
+    pub last_error: String,
+}
+
+/// EDGE_HEALTH_STATE=/path.json names the marker file; set but empty turns
+/// persistence off. Otherwise systemd's STATE_DIRECTORY, else the working
+/// directory (on the production controller that is the unit's
+/// WorkingDirectory, writable by its user).
+fn state_path() -> Option<PathBuf> {
+    match std::env::var("EDGE_HEALTH_STATE") {
+        Ok(p) if p.is_empty() => None,
+        Ok(p) => Some(PathBuf::from(p)),
+        Err(_) => Some(
+            std::env::var("STATE_DIRECTORY")
+                .ok()
+                .filter(|d| !d.is_empty())
+                .map(|d| Path::new(&d).join("edge-health.json"))
+                .unwrap_or_else(|| PathBuf::from("edge-health.json")),
+        ),
+    }
+}
+
+fn write_marker(path: &Path, m: &Marker) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(m).unwrap_or_default())?;
+    std::fs::rename(&tmp, path)
+}
+
+fn read_marker(path: &Path) -> Option<Marker> {
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// The `Instant` that corresponds to a past unix time, for `restore`.
+fn instant_at_unix(unix: u64, now: Instant) -> Instant {
+    let elapsed = Duration::from_secs(unix_now().saturating_sub(unix));
+    now.checked_sub(elapsed).unwrap_or(now)
+}
+
+/// Read the marker an earlier process left and carry its outage into `EDGE`.
+fn restore_from(path: &Path) {
+    let Some(m) = read_marker(path) else { return };
+    let since = instant_at_unix(m.down_since_unix, Instant::now());
+    EDGE.restore(since, m.failures, &m.last_error);
+    info!(
+        "🧭 Edge health: outage marker from an earlier start found ({}); the 'back' push \
+         follows the first successful pfSense call",
+        path.display()
+    );
+}
+
+fn persist(t: &Transition) {
+    let Some(Some(path)) = STATE_PATH.get() else {
+        return;
+    };
+    match t {
+        Transition::Down {
+            down_for,
+            failures,
+            last_error,
+        } => {
+            let m = Marker {
+                down_since_unix: unix_now().saturating_sub(down_for.as_secs()),
+                alerted_unix: unix_now(),
+                failures: *failures,
+                last_error: last_error.clone(),
+            };
+            if let Err(e) = write_marker(path, &m) {
+                warn!(
+                    "Edge health: could not write {} ({}); a restart before recovery loses the 'back' push",
+                    path.display(),
+                    e
+                );
+            }
+        }
+        Transition::Recovered { .. } => {
+            if let Err(e) = std::fs::remove_file(path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    warn!("Edge health: could not remove {}: {}", path.display(), e);
+                }
+            }
+        }
+    }
+}
 
 /// Whether an HTTP status from the pfSense REST API means the edge itself is
 /// not working (as opposed to one request being wrong).
@@ -187,6 +311,7 @@ fn emit(t: Option<Transition>) {
             failures
         ),
     }
+    persist(&t);
     match NOTIFIER.get() {
         Some(tx) => {
             if tx.send(t).is_err() {
@@ -250,6 +375,11 @@ pub fn spawn_watchdog(
         warn!("Edge health watchdog started twice; keeping the first");
         return;
     }
+    let path = STATE_PATH.get_or_init(state_path);
+    match path {
+        Some(p) => restore_from(p),
+        None => debug!("Edge health: marker persistence off (EDGE_HEALTH_STATE empty)"),
+    }
     tokio::spawn(async move {
         while let Some(t) = rx.recv().await {
             let (title, body) = message(&t);
@@ -265,8 +395,12 @@ pub fn spawn_watchdog(
         }
     });
     info!(
-        "🧭 Edge health watchdog started (push after {} min of failed pfSense calls)",
-        ALERT_AFTER.as_secs() / 60
+        "🧭 Edge health watchdog started (push after {} min of failed pfSense calls{})",
+        ALERT_AFTER.as_secs() / 60,
+        match path {
+            Some(p) => format!(", marker {}", p.display()),
+            None => String::new(),
+        }
     );
 }
 
@@ -353,6 +487,87 @@ mod tests {
         h.failure_at("x", t0 + secs(900));
         assert_eq!(h.failure_at("x", t0 + secs(1740)), None);
         assert!(h.failure_at("x", t0 + secs(1801)).is_some());
+    }
+
+    #[test]
+    fn a_restored_outage_recovers_with_the_full_duration_and_never_realerts() {
+        let h = EdgeHealth::new(secs(900));
+        let t0 = Instant::now();
+        // The previous process pushed Down 40 minutes ago, then was restarted.
+        h.restore(t0 - secs(2400), 19, "unknown issuer");
+        assert!(h.is_failing());
+        // Still broken after the restart: no second Down, however long.
+        assert_eq!(h.failure_at("still", t0), None);
+        assert_eq!(h.failure_at("still", t0 + secs(3600)), None);
+        // Fixed: one Recovered, measured from the original first failure.
+        assert_eq!(
+            h.success_at(t0 + secs(3660)),
+            Some(Transition::Recovered {
+                down_for: secs(6060),
+                failures: 21,
+            })
+        );
+        assert!(!h.is_failing());
+    }
+
+    #[test]
+    fn restore_after_an_early_success_still_sends_the_back_push() {
+        // Startup calls can succeed before the marker is read (the fix was
+        // applied before the restart): the next success must still push.
+        let h = EdgeHealth::new(secs(900));
+        let t0 = Instant::now();
+        assert_eq!(h.success_at(t0), None);
+        h.restore(t0 - secs(1800), 5, "tls");
+        assert_eq!(
+            h.success_at(t0 + secs(60)),
+            Some(Transition::Recovered {
+                down_for: secs(1860),
+                failures: 5,
+            })
+        );
+    }
+
+    #[test]
+    fn restore_keeps_the_earlier_of_the_two_first_failures() {
+        let h = EdgeHealth::new(secs(900));
+        let t0 = Instant::now();
+        h.failure_at("x", t0 - secs(100));
+        h.restore(t0 - secs(50), 1, "tls");
+        assert_eq!(
+            h.success_at(t0),
+            Some(Transition::Recovered {
+                down_for: secs(100),
+                failures: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn marker_round_trips_through_the_file() {
+        let dir = std::env::temp_dir().join(format!("edge-health-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("edge-health.json");
+        assert_eq!(read_marker(&path), None);
+        let m = Marker {
+            down_since_unix: 1_765_225_633,
+            alerted_unix: 1_765_226_534,
+            failures: 19,
+            last_error: "error sending request".to_string(),
+        };
+        write_marker(&path, &m).unwrap();
+        assert_eq!(read_marker(&path), Some(m));
+        assert!(!path.with_extension("json.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_past_unix_time_maps_to_an_earlier_instant() {
+        let now = Instant::now();
+        let then = instant_at_unix(unix_now() - 600, now);
+        let d = now.duration_since(then);
+        assert!(d >= secs(599) && d <= secs(601), "{:?}", d);
+        // The future (clock went backwards) clamps to now.
+        assert_eq!(instant_at_unix(unix_now() + 600, now), now);
     }
 
     #[test]
