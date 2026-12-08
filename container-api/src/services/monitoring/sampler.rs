@@ -455,10 +455,24 @@ impl Sampler {
             .await?
             .into_inner()
             .tasks;
+        // Tasks.List fills `id` with the container id and leaves `container_id`
+        // empty (Tasks.Get fills both). Key on whichever is set.
         let by_container: HashMap<String, _> = tasks
             .into_iter()
-            .map(|t| (t.container_id.clone(), t))
+            .map(|t| {
+                let key = if t.container_id.is_empty() {
+                    t.id.clone()
+                } else {
+                    t.container_id.clone()
+                };
+                (key, t)
+            })
             .collect();
+        debug!(
+            "Monitoring: {} containers, {} tasks",
+            containers.len(),
+            by_container.len()
+        );
         Ok(containers
             .into_iter()
             .filter_map(|c| {

@@ -116,9 +116,13 @@ container, and both are stored:
 | --- | --- | --- |
 | what it is | the cgroup inside the VM, as containerd's task metrics report it | the sandbox cgroup on the node: VM RAM, guest kernel, VMM, virtiofsd |
 | who it is for | the customer, alarms about the customer's process | node capacity, oversubscription, "why is this box full" |
-| example, same container, same moment | 258 MB of 512 MB, 2,986 s CPU, 19 pids | 1.3 GB, 5,297 s CPU, 102 pids |
+| example, same container, same moment | 258 MB of 512 MB, 3,046 s CPU, 19 pids | 446 MB, 11,088 s CPU, 9 host processes |
 
-Measured on dellopt1 on 2026-12-08. Neither number is on the invoice.
+Measured on dellopt1 on 2026-12-08, with the agent's own rows checked
+against the cgroup files. The sandbox cgroup is
+`/sys/fs/cgroup/system.slice:nerdctl:<id>`; the colons in that name are
+part of the path, which trips `cut -d:`, so read it whole. Neither number
+is on the invoice.
 
 **Network bytes** are read from the container's own network namespace. On
 macvlan the container's traffic bypasses the host's netfilter, so there is
@@ -342,8 +346,9 @@ minutes to see `node_silent` open and close.
 
 `services/energy/cpu_sampler.rs` says Kata task metrics are the sandbox
 cgroup including the VMM. The measurements above show they are the guest
-cgroup: the host sandbox used 5,297 s of CPU where the guest used 2,986 s.
-Energy attribution therefore splits watts by guest CPU time only and leaves
-the VM's own overhead out of each tenant's share. The monitoring sampler
-reads both, so the energy code can switch to `host_cpu_usec` when that is
+cgroup: the host sandbox had used 11,088 s of CPU where the guest had used
+3,046 s, so the VM's own work was more than twice the tenant's. Energy
+attribution therefore splits watts by guest CPU time only and leaves that
+overhead out of each tenant's share. The monitoring sampler stores both as
+`cpu_usec` and `host_cpu_usec`, so the energy code can switch when that is
 wanted. Not changed here.
