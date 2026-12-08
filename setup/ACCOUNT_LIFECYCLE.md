@@ -41,7 +41,7 @@ nordkraft setup NKINVITE-…      (or the one-liner from the mail)
    ▼
 keypair generated locally, token exchanged for the WireGuard config
 controller provisions the peer, tunnel comes up
-founder notification "Kunde aktiveret"
+owner notification "Kunde aktiveret"
 ```
 
 Setup asks for nothing. `scripts/install.sh` runs it with stdin on
@@ -75,7 +75,7 @@ are cleared from the request record, which stays as proof it happened
 03:00 local is 01:00 or 02:00 UTC, so the UTC calendar day equals the Danish
 one and the date in the mail is the date it happens, at night.
 
-The founder gets a push and a mail at every step (scheduled, immediate,
+The owner of the installation gets a push and a mail at every step (scheduled, immediate,
 cancelled, purged, failed), carrying slot numbers and dates only. A failed
 purge is retried a few times and then left for the admin purge, with the
 error kept on the record. Once a purge has started the account is suspended,
@@ -101,8 +101,8 @@ Signup backend (`garage-cloud.service`):
 
 | variable | default | meaning |
 | --- | --- | --- |
-| `SMTP_USER`, `SMTP_PASSWORD` | — | enable email (customer mail and founder mail) |
-| `NOTIFY_TO` | `Frederik <frederik@nordkraft.io>` | founder notifications: signup, activation, setup, every deletion step |
+| `SMTP_USER`, `SMTP_PASSWORD` | — | enable email (customer mail and owner mail) |
+| `NOTIFY_TO` | `Frederik <frederik@nordkraft.io>` | owner notifications: signup, activation, setup, every deletion step |
 | `CUSTOMER_REPLY_TO` | `Frederik <frederik@nordkraft.io>` | Reply-To on customer mail |
 | `PUBLIC_BASE_URL` | `https://cloud.nordkraft.io` | base of the links in customer mail |
 | `NTFY_TOPIC` | — | push notifications for the same events |

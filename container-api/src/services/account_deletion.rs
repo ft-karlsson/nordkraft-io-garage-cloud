@@ -15,7 +15,7 @@
 //      same code path as the admin purge (services/tenant_purge.rs), marks the
 //      deletion complete, sends the last mail and forgets the address.
 //
-// The founder hears about every step (schedule, cancel, purge, failure) via
+// The owner of the installation hears about every step (schedule, cancel, purge, failure) via
 // MailClient::notify, which the backend turns into a push and a mail.
 //
 // ACCOUNT_DELETION_AUTO_PURGE=false turns the runner into a logger; the admin

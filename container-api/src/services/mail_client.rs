@@ -8,7 +8,7 @@
 // mail, the users row is already gone.
 //
 // `notify` goes the same way to `POST /api/internal/notify`: a short note to
-// the founder (ntfy push + mail), so a deletion never happens unseen.
+// the owner of the installation (ntfy push + mail), so a deletion never happens unseen.
 
 use chrono::{DateTime, Utc};
 use std::time::Duration;
@@ -98,7 +98,7 @@ impl MailClient {
         Ok(())
     }
 
-    /// Tell the founder. `title` and `message` must not carry personal data
+    /// Tell the owner of the installation. `title` and `message` must not carry personal data
     /// (they go to a push service); slot numbers and dates are fine. Failures
     /// are logged, never returned: a notification must not block a purge.
     pub async fn notify(&self, title: &str, message: &str) {
@@ -112,13 +112,13 @@ impl MailClient {
             .send()
             .await
         {
-            Ok(resp) if resp.status().is_success() => info!("🔔 founder notified: {}", title),
+            Ok(resp) if resp.status().is_success() => info!("🔔 owner notified: {}", title),
             Ok(resp) => warn!(
-                "founder notification refused by backend: {} ({})",
+                "owner notification refused by backend: {} ({})",
                 resp.status(),
                 title
             ),
-            Err(e) => warn!("founder notification not sent ({}): {}", title, e),
+            Err(e) => warn!("owner notification not sent ({}): {}", title, e),
         }
     }
 }

@@ -234,7 +234,7 @@ impl PfSenseClient {
 
     /// Every request goes out through here: it carries the API key and its
     /// outcome feeds the edge-health tracker (see services/edge_health.rs),
-    /// which pushes to the founder when the firewall has not answered for
+    /// which pushes to the owner when the firewall has not answered for
     /// a quarter of an hour.
     async fn send(
         &self,

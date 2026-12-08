@@ -3,7 +3,7 @@
 // Every call the controller makes to the pfSense REST API (firewall rules,
 // HAProxy for ingress and custom domains, expose) passes its outcome through
 // `watch`. The tracker here remembers when the current run of failures began
-// and tells the founder (ntfy, through the signup backend like account
+// and tells the owner of the installation (ntfy, through the signup backend like account
 // deletion does) exactly twice per outage: once when calls have failed
 // without a single success for longer than `ALERT_AFTER`, and once when they
 // succeed again. A failed cycle, a webConfigurator restart or a short network
@@ -322,7 +322,7 @@ fn emit(t: Option<Transition>) {
     }
 }
 
-/// Title and body of the founder push for one transition. No personal data:
+/// Title and body of the owner push for one transition. No personal data:
 /// the error text is the firewall's, the hint is the usual fix.
 pub fn message(t: &Transition) -> (String, String) {
     match t {
