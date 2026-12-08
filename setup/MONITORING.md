@@ -257,6 +257,11 @@ alarms                     id; kind, subject, node_id, user_id, opened_at, close
                            unique (kind, subject) where closed_at is null
 ```
 
+`container_id` everywhere above is the database's id (`containers.container_id`,
+today the same `app-<uuid>` string as the name), never containerd's hex id.
+The ingest resolves the agent's id to it by name; a container the database
+does not know keeps the agent's id, so it joins nothing and alarms nobody.
+
 `vcpu_alloc`, `mem_alloc_mb` and `volume_alloc_mb` on the hourly row are
 copied from `containers` at rollup time, so the metering record carries the
 allocation that was in force, not the one that is current.

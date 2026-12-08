@@ -215,12 +215,21 @@ impl Ingest {
         let tenants = self.tenants(node_id).await;
         let mut known = self.known.lock().await;
         for c in snapshot {
+            // Everything the controller stores is keyed by the database's
+            // container_id (the `app-<uuid>` name today), not containerd's hex
+            // id, so rows join `containers` and the alarms can compare them.
+            // A container the database does not know (a registry, a leftover)
+            // keeps the agent's id and matches nobody, which is right.
+            let id = tenants
+                .get(&c.name)
+                .map(|t| t.container_id.clone())
+                .unwrap_or_else(|| c.container_id.clone());
             let pid = c.pid.map(|p| p.min(i32::MAX as u32) as i32);
-            let change = transition(known.get(&c.container_id), &c.state, pid);
+            let change = transition(known.get(&id), &c.state, pid);
             if let Some(from_state) = &change {
                 let user_id = tenants.get(&c.name).map(|t| t.user_id.clone());
                 let row = StateChange {
-                    container_id: c.container_id.clone(),
+                    container_id: id.clone(),
                     user_id,
                     node_id: node_id.to_string(),
                     container_name: c.name.clone(),
@@ -247,12 +256,12 @@ impl Ingest {
                     );
                 }
             }
-            let since = match (change, known.get(&c.container_id)) {
+            let since = match (change, known.get(&id)) {
                 (None, Some(k)) => k.since,
                 _ => ts,
             };
             known.insert(
-                c.container_id.clone(),
+                id,
                 Known {
                     state: c.state,
                     pid,
