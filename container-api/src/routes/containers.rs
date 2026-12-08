@@ -902,6 +902,7 @@ pub async fn start_container(
             .await
         {
             Ok(_) => {
+                record_intent(pool.inner(), &user.0.id, &container_id, "running").await;
                 if wait_flag(&wait) {
                     let up = wait_until_up(
                         app_state,
@@ -926,6 +927,7 @@ pub async fn start_container(
             container_id: container_id.clone(),
             owner_pubkey: user.0.wireguard_public_key.clone(),
         };
+        record_intent(pool.inner(), &user.0.id, &container_id, "running").await;
 
         let initiated = if let Some(node_id) = target_node {
             let _ = nats.send_to_node(&node_id, msg).await;
@@ -1006,6 +1008,28 @@ async fn wait_until_up(
     }
 }
 
+/// Record what the customer asked for (`running` or `stopped`), so the
+/// monitoring alarms can tell a stop from a crash (setup/MONITORING.md).
+/// Only flips rows that are already in one of those two states: a deploy in
+/// flight or a failed one keeps its own status. Best effort, never fatal.
+async fn record_intent(pool: &sqlx::PgPool, user_id: &str, container: &str, status: &str) {
+    let r = sqlx::query(
+        "UPDATE containers SET status = $1, updated_at = NOW()
+         WHERE user_id = $2 AND (container_name = $3 OR container_id = $3)
+           AND status IN ('running', 'stopped') AND status <> $1",
+    )
+    .bind(status)
+    .bind(user_id)
+    .bind(container)
+    .execute(pool)
+    .await;
+    match r {
+        Ok(res) if res.rows_affected() > 0 => info!("📋 Container {} wanted {}", container, status),
+        Ok(_) => {}
+        Err(e) => warn!("Could not record {} for {}: {}", status, container, e),
+    }
+}
+
 #[post("/containers/<container_id>/stop")]
 pub async fn stop_container(
     container_id: String,
@@ -1029,7 +1053,10 @@ pub async fn stop_container(
             .stop_container(&container_id, &user.0.wireguard_public_key)
             .await
         {
-            Ok(_) => Json(serde_json::json!({"status": "stopped"})),
+            Ok(_) => {
+                record_intent(pool.inner(), &user.0.id, &container_id, "stopped").await;
+                Json(serde_json::json!({"status": "stopped"}))
+            }
             Err(e) => Json(serde_json::json!({"error": e.to_string()})),
         }
     } else if let Some(nats) = &orchestrator.nats_service {
@@ -1039,6 +1066,7 @@ pub async fn stop_container(
             container_id: container_id.clone(),
             owner_pubkey: user.0.wireguard_public_key.clone(),
         };
+        record_intent(pool.inner(), &user.0.id, &container_id, "stopped").await;
 
         if let Some(node_id) = target_node {
             let _ = nats.send_to_node(&node_id, msg).await;

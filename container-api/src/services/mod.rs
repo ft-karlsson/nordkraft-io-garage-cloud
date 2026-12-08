@@ -16,6 +16,7 @@ pub mod haproxy_client;
 pub mod image_policy;
 pub mod macvlan_manager;
 pub mod mail_client;
+pub mod monitoring;
 pub mod nats_service;
 pub mod node_capacity;
 pub mod peer_reconciler;

@@ -51,6 +51,16 @@ pub fn collect() -> NodeMetrics {
         disk_free_mb: volumes.map(|v| v.1),
         rootfs_total_mb: rootfs.map(|r| r.0),
         rootfs_free_mb: rootfs.map(|r| r.1),
+        load_1: None,
+        load_5: None,
+        load_15: None,
+        mem_total_mb: None,
+        mem_available_mb: None,
+        uplink_rx_bytes: None,
+        uplink_tx_bytes: None,
+        agent_version: None,
+        containerd_ok: None,
+        containers: None,
     }
 }
 

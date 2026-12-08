@@ -112,6 +112,16 @@ pub struct AppConfig {
     pub energy_enabled: bool,
     /// ENERGY_SAMPLE_INTERVAL (default 60): seconds between CPU samples.
     pub energy_sample_interval_seconds: u64,
+    // Monitoring Foundation (see setup/MONITORING.md)
+    /// MONITORING_ENABLED (default true): agents snapshot container states
+    /// and publish telemetry; the controller ingests, rolls up, evaluates.
+    pub monitoring_enabled: bool,
+    /// MONITORING_SAMPLE_INTERVAL (default 60): seconds between telemetry
+    /// messages. The state scan is every heartbeat regardless.
+    pub monitoring_sample_interval_seconds: u64,
+    /// MONITORING_ALERTS (default true): controller pushes alarm transitions
+    /// to the owner; false still records them in `alarms`.
+    pub monitoring_alerts: bool,
     /// ENERGY_PRICE_AREA (default DK1): Energinet price area for nodes that
     /// have none set, and for the "grid now" line.
     pub energy_price_area: String,
@@ -383,6 +393,17 @@ pub fn init_config() -> AppConfig {
             .and_then(|v| v.parse().ok())
             .map(|v: u64| v.max(10))
             .unwrap_or(60),
+        monitoring_enabled: env::var("MONITORING_ENABLED")
+            .map(|v| !(v == "false" || v == "0"))
+            .unwrap_or(true),
+        monitoring_sample_interval_seconds: env::var("MONITORING_SAMPLE_INTERVAL")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map(|v: u64| v.clamp(30, 600))
+            .unwrap_or(60),
+        monitoring_alerts: env::var("MONITORING_ALERTS")
+            .map(|v| !(v == "false" || v == "0"))
+            .unwrap_or(true),
         energy_price_area: env::var("ENERGY_PRICE_AREA")
             .ok()
             .filter(|s| !s.trim().is_empty())

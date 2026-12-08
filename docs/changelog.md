@@ -4,6 +4,32 @@
 
 ---
 
+## December 2026 — v0.3.67
+
+**Platformen holder nu selv øje med sig selv**
+
+Indtil nu kunne en node holde op med at svare i fem minutter uden at nogen fik det at vide,
+og en container, der genstartede i ring, så bare ud til at køre. Det er fundamentet, der
+manglede, før afregning giver mening: man kan ikke tage penge for noget, man ikke kan se.
+
+Hver node rapporterer nu, én gang i minuttet, hvad hver container bruger — CPU-tid,
+hukommelse, antal processer og bytes ind og ud af containerens eget netkort — og hvilken
+tilstand den er i. Controlleren gemmer minutterne i syv dage og timerne for altid, og den er
+det ene sted, der afgør, om noget er galt. Når det er, får jeg én push-besked, og én mere når
+det er i orden igen: node tavs, disk ved at løbe fuld, container genstarter i ring, container
+nede selv om den burde køre, container stoppet i en måned. Et enkelt tabt hjerteslag giver
+ingen besked, for næste hjerteslag bærer sandheden igen.
+
+Tallene er tællere og tilstande, aldrig indhold. De bruges til drift, og timerækkerne er det,
+en fremtidig afregning læser: minutter kørende gange den tildelte vCPU og RAM, og volumen så
+længe den findes. Målt CPU og hukommelse kommer aldrig på regningen.
+
+Småt, men vigtigt: `nordkraft stop` og `nordkraft start` skriver nu ønsket tilstand i
+databasen, så en stoppet container ikke forveksles med en nedbrudt. Og `GET /api/health` på
+controlleren svarer 200, så noget uden for den kan opdage, hvis den selv dør.
+
+---
+
 ## December 2026 — v0.3.66
 
 **Besked til mig, når firewallen ikke svarer**
