@@ -1,47 +1,41 @@
-# nordkraft.io Garage Cloud
+# Nordkraft Cloud
 
-**Åbent. Bæredygtigt. sikkert.**
+**Sikre containere og sandboxes på dansk hardware. Privat som udgangspunkt.**
 
-Velkommen til dokumentationen for nordkraft.io Garage Cloud - en dansk open source container-platform bygget på genbrugt hardware. 
+Velkommen til dokumentationen for Nordkraft Cloud: en dansk open source container-platform
+bygget på genbrugt hardware. Den samme stak kører som **Garage Cloud** (tidlig adgang til
+sideprojekter og eksperimenter, [garagecloud.dk](https://garagecloud.dk)) og som
+**Nordkraft Cloud** for små teams, professionelle udviklere og virksomheder
+([cloud.nordkraft.io](https://cloud.nordkraft.io)). Idégrundlaget står på
+[nordkraft.io](https://nordkraft.io).
 
-!!! note "Under udvikling"
-    Platformen er stadig under aktiv udvikling og signup kun tilgængelig via invitation - smid mig en mail hvis du er interesseret
-    
-!!! success "Mark I ½ færdig (September 2026)"
-    Ikke Mark II endnu — men listen er blevet længere:
+!!! note "Tidlig adgang"
+    Platformen kører i produktion i Garage Cloud Ry, og signup sker via invitation.
+    Skriv til mig, hvis du er interesseret.
 
-    - ✅ **Deklarative deployments** - `.nk` specs med `diff` og `upgrade` fra CLI'en
-    - ✅ **Privat image-registry** - `nordkraft push` og `registry://` i dine deploys
-    - ✅ **Genskab din opsætning** - `nordkraft init --from-server` henter specs fra serveren
-    - ✅ **Rigtige ressourcegrænser** - aflæst fra runtime, ingen gætværk :)
-    - ✅ **Aliaser** - korte navne i stedet for UUID'er
-    - ✅ **Robust installation** - virker på en frisk computer (uden lag)
-    - ✅ **Samlet dokumentation** - bor nu sammen med koden, inkl. guide til skift af computer
+!!! success "Mark II (december 2026)"
+    Det, platformen gør godt i dag:
+
+    - ✅ **Isolerede containere** - hver container i sin egen Kata micro-VM med egen kerne
+    - ✅ **Privat som udgangspunkt, udgivet med én kommando** - HTTPS-ingress, [eget domæne](guides/domains.md) og [åbne porte](guides/expose.md) med allowlist
+    - ✅ **Sandboxes til agenter** - [shell, exec og livscyklus](guides/sandboxes.md) i containerens spec
+    - ✅ **MCP-server indbygget** - `nordkraft mcp install` giver [Claude Code, Claude Desktop og Cursor](guides/mcp.md) dine værktøjer gennem din egen tunnel
+    - ✅ **Overvågning** - hvert minut, med besked når noget er galt, og `nordkraft nodes --mine` viser hardwaren bag dine containere
+    - ✅ **Dit, og til at tage med** - `.nk`-specs med `diff` og `upgrade`, privat registry, [backup og restore](guides/storage.md), kvoter på volumes, [peers](guides/peers.md)
+    - ✅ **Watt og CO₂ per container** - [målt ved væggen](guides/energy.md), med Energinets tal for strømmen lige nu
 
     Se hele listen i [Hvad er nyt](changelog.md).
-    
-    
-!!! success "Mark I Testing færdig (January 2026)"
-    Kernefeatures er testet og virker:
-    
-    - ✅ **Zero-trust authentication** - WireGuard VPN integration
-    - ✅ **Kata VM isolation** - Hardware-level container security
-    - ✅ **Dual-stack networking** - IPv4 + IPv6 via SLAAC
-    - ✅ **Persistent storage** - Data overlever genstart (lidt sjovere)
-    - ✅ **HTTPS ingress** - Automatisk Let's Encrypt TLS
-    - ✅ **Environment variables** - Fuld konfiguration support
-    - ✅ **Multi-node orchestration** - NATS-baseret message passing
 
 ---
 
-## Hvad er så en Garage Cloud?
+## Hvad er Nordkraft Cloud?
 
-nordkraft.io's Garage Cloud er container hosting med fokus på:
+Container hosting med fokus på:
 
-- **Enkelthed** - Udgiv apps med én kommando
-- **Bæredygtighed** - Kører på genbrugt hardware, grøn energi (i form af solceller) & anvendelse af eksisterende bygninger (ingen nye datacentre).
-- **Sikkerhed** - WireGuard VPN, isolerede netværk, zero-trust arkitektur, brug af kata containers.
-- **Gennemsigtighed** - Brug af opensource til at drive platformen, og Garage cloud er open source selv - få samme løsning til at køre derhjemme hos dig. Se open source kode her: [https://github.com/ft-karlsson/nordkraft-io-garage-cloud](https://github.com/ft-karlsson/nordkraft-io-garage-cloud) 
+- **Enkelthed** - udgiv apps med én kommando, uden Kubernetes og uden reverse-proxy-labyrint
+- **Sikkerhed** - WireGuard er din identitet, Kata-isolation er standard, og intet er offentligt før du siger til
+- **Bæredygtighed** - genbrugt hardware, grøn strøm og eksisterende bygninger; hver watt måles
+- **Gennemsigtighed** - platformen er open source, og du kan køre den selv. Koden ligger på [github.com/ft-karlsson/nordkraft-io-garage-cloud](https://github.com/ft-karlsson/nordkraft-io-garage-cloud)
 
 ---
 
@@ -70,7 +64,7 @@ nordkraft auth login
 nordkraft deploy nginx:alpine --port 80
 ```
 
-**Det var det!** Din container kører nu på dansk hardware.
+**Det var det!** Din container kører nu i sin egen micro-VM på dansk hardware.
 
 [→ Fuld guide: Din første container](getting-started.md)
 
@@ -103,7 +97,7 @@ Output:
 open http://172.21.1.34
 ```
 
-🎉 **Du ser nu din container på Garage Cloud!**
+🎉 **Du ser nu din container på Nordkraft Cloud!**
 ---
 
 ## Populære guides
@@ -115,6 +109,8 @@ open http://172.21.1.34
 | [CLI Reference](reference/cli.md) | Alle kommandoer |
 | [Databaser](guides/databases.md) | PostgreSQL, MySQL, Redis |
 | [HTTPS & Domæner](guides/domains.md) | Automatisk TLS certifikat |
+| [Sandboxes](guides/sandboxes.md) | Shell, exec og livscyklus til agenter |
+| [AI-agenter (MCP)](guides/mcp.md) | Lad Claude Code eller Cursor styre dine containere |
 
 ---
 
@@ -132,6 +128,9 @@ open http://172.21.1.34
 | Aktiver HTTPS | `nordkraft ingress enable NAVN --subdomain X` |
 | Åbn IPv6 firewall | `nordkraft ipv6 open NAVN` |
 | Se IPv6 status | `nordkraft ipv6 status NAVN` |
+| Shell i container | `nordkraft shell NAVN` |
+| Kør én kommando | `nordkraft exec NAVN -- CMD` |
+| Watt og CO₂ | `nordkraft energy` |
 
 [→ Fuld CLI reference](reference/cli.md)
 
@@ -145,6 +144,6 @@ open http://172.21.1.34
 ---
 
 <small>
-nordkraft.io Garage Cloud - Bygget i Ry, Danmark 🇩🇰<br>
+Nordkraft Cloud - Bygget i Ry, Danmark 🇩🇰<br>
 Kører på genbrugt / refurbished Dell og Raspberry Pi hardware.
 </small>
