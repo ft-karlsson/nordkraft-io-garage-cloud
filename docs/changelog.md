@@ -4,6 +4,25 @@
 
 ---
 
+## December 2026 — v0.3.68
+
+**Første rettelse til overvågningen, og en besked der nu også kommer efter genstart**
+
+Det første minut, v0.3.67 kørte i produktion, meldte den alle tretten containere som
+stoppede, selv om deres tal kom ind som de skulle, og åbnede tretten falske alarmer. Årsagen
+sad i opslaget mod containerd: listen over kørende processer lader container-id'et stå tomt
+og lægger det i procesfeltet i stedet, så ingen container fandt sin proces. Nu slås der op på
+det felt, der er udfyldt. Alarmerne lukkede sig selv i samme øjeblik rettelsen kørte, og de
+minutrækker, der blev skrevet forkert, er rettet i databasen.
+
+Beskeden fra v0.3.66, når firewallen ikke svarer, havde et hul: rettelsen i den situation er
+et nyt certifikat og en genstart af controlleren, men den nye proces vidste ikke, at den havde
+været i et udfald, så beskeden om at firewallen var tilbage kom aldrig. Udfaldet skrives nu i
+en lille fil ved siden af controlleren, og en genstartet controller læser den og sender
+"tilbage"-beskeden, når firewallen svarer igen.
+
+---
+
 ## December 2026 — v0.3.67
 
 **Platformen holder nu selv øje med sig selv**

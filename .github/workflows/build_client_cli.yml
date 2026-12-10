@@ -7,48 +7,53 @@ on:
 
 jobs:
   build:
+    # One Linux job and ONE macOS job that builds both Apple targets. Two macOS
+    # jobs doubled the odds of "job was not acquired by Runner" (GitHub's macOS
+    # capacity), and with fail-fast that cancelled the siblings and skipped the
+    # release: v0.3.66, v0.3.67 and v0.3.68 all shipped without CLI assets.
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
-            platform: linux-amd64
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            platform: darwin-amd64
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            platform: darwin-arm64
-    
+          - os: ubuntu-latest
+            targets: "x86_64-unknown-linux-gnu:linux-amd64"
+          - os: macos-latest
+            targets: "aarch64-apple-darwin:darwin-arm64 x86_64-apple-darwin:darwin-amd64"
+
     runs-on: ${{ matrix.os }}
-    
+    timeout-minutes: 45
+
     steps:
     - uses: actions/checkout@v4
-    
+
     - name: Rust (pinned by rust-toolchain.toml)
       run: rustup show active-toolchain || rustup toolchain install
-    
-    - name: Build binary
+
+    - name: Build and package every target for this runner
       run: |
+        set -euo pipefail
         cd client-cli
-        cargo build --release --target ${{ matrix.target }}
-        
-        # Create platform directory and copy binary
-        mkdir -p ../dist/${{ matrix.platform }}
-        cp target/${{ matrix.target }}/release/nordkraft ../dist/${{ matrix.platform }}/
-        
-        # Create tarball
-        cd ../dist
-        tar -czf nordkraft-${{ matrix.platform }}.tar.gz -C ${{ matrix.platform }} nordkraft
-    
+        for pair in ${{ matrix.targets }}; do
+          target=${pair%%:*}; platform=${pair##*:}
+          rustup target add "$target"
+          cargo build --release --target "$target"
+          mkdir -p "../dist/$platform"
+          cp "target/$target/release/nordkraft" "../dist/$platform/"
+          tar -czf "../dist/nordkraft-$platform.tar.gz" -C "../dist/$platform" nordkraft
+        done
+        ls -la ../dist/*.tar.gz
+
     - name: Upload artifact
       uses: actions/upload-artifact@v4
       with:
-        name: nordkraft-${{ matrix.platform }}
-        path: dist/nordkraft-${{ matrix.platform }}.tar.gz
+        name: nordkraft-${{ matrix.os }}
+        path: dist/nordkraft-*.tar.gz
 
   release:
     needs: build
+    # Publish whatever was built even if one runner was lost; the missing
+    # tarball can be added later with `gh release upload <tag> <file>`.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
     - name: Download all artifacts
