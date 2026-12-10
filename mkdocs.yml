@@ -1,7 +1,7 @@
-site_name: NordKraft Docs
+site_name: Nordkraft IO Docs
 site_url: https://docs.nordkraft.io
-site_description: Documentation for NordKraft Garage Cloud - Simple. Green. Secure.
-site_author: NordKraft.io
+site_description: Dokumentation for Nordkraft IO - sikre containere og sandboxes på dansk hardware. Garage Cloud og Nordkraft Cloud kører på den.
+site_author: Nordkraft Cloud
 
 repo_url: https://github.com/ft-karlsson/nordkraft-io-garage-cloud
 repo_name: ft-karlsson/nordkraft-io-garage-cloud
@@ -107,4 +107,4 @@ extra:
 extra_css:
   - stylesheets/extra.css
 
-copyright: Copyright &copy; 2026 NordKraft.io - Bygget på genbrugt hardware i Danmark 🇩🇰
+copyright: Copyright &copy; 2026 Nordkraft Cloud - Bygget på genbrugt hardware i Danmark 🇩🇰
