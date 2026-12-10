@@ -1,20 +1,29 @@
-# Nordkraft Cloud
+# Nordkraft IO
 
-**Sikre containere og sandboxes på dansk hardware. Privat som udgangspunkt.**
+**Sikre containere og sandboxes. På hardware, du kan pege på.**
 
-Velkommen til dokumentationen for Nordkraft Cloud: en dansk open source container-platform
-bygget på genbrugt hardware. Den samme stak kører som **Garage Cloud** (tidlig adgang til
-sideprojekter og eksperimenter, [garagecloud.dk](https://garagecloud.dk)) og som
-**Nordkraft Cloud** for små teams, professionelle udviklere og virksomheder
-([cloud.nordkraft.io](https://cloud.nordkraft.io)). Idégrundlaget står på
-[nordkraft.io](https://nordkraft.io).
+Velkommen til dokumentationen for Nordkraft IO, i daglig tale bare Nordkraft: en lille, rå og
+kraftfuld dansk cloud-platform til sikre containere og sandboxes til AI. Open source, skrevet fra
+bunden i Rust.
+
+Tre navne, én stak:
+
+- **Nordkraft IO** er platformen. Det er den, denne manual beskriver.
+- **Garage Cloud** er produktet, du kan prøve i dag: Nordkraft IO i sin reneste og råeste form, på
+  genbrugte Dell-servere i garagen i Ry, hvor platformen blev skabt. Tidlig adgang på
+  [cloud.nordkraft.io](https://cloud.nordkraft.io).
+- **Nordkraft Cloud** er firmaet bag, og det, virksomheder og teams køber, når Garage Cloud ikke er
+  nok: Nordkraft IO som dedikeret cloud, hostet og driftet i Danmark, eller installeret på jeres egen
+  infrastruktur.
+
+Idégrundlaget står på [nordkraft.io](https://nordkraft.io).
 
 !!! note "Tidlig adgang"
     Platformen kører i produktion i Garage Cloud Ry, og signup sker via invitation.
     Skriv til mig, hvis du er interesseret.
 
-!!! success "Mark II (december 2026)"
-    Det, platformen gør godt i dag:
+!!! success "Mark II er klar (december 2026)"
+    Syv ting, platformen gør godt:
 
     - ✅ **Isolerede containere** - hver container i sin egen Kata micro-VM med egen kerne
     - ✅ **Privat som udgangspunkt, udgivet med én kommando** - HTTPS-ingress, [eget domæne](guides/domains.md) og [åbne porte](guides/expose.md) med allowlist
@@ -28,7 +37,7 @@ sideprojekter og eksperimenter, [garagecloud.dk](https://garagecloud.dk)) og som
 
 ---
 
-## Hvad er Nordkraft Cloud?
+## Hvad lægger jeg vægt på?
 
 Container hosting med fokus på:
 
@@ -97,7 +106,7 @@ Output:
 open http://172.21.1.34
 ```
 
-🎉 **Du ser nu din container på Nordkraft Cloud!**
+🎉 **Du ser nu din container på Nordkraft IO!**
 ---
 
 ## Populære guides
@@ -144,6 +153,6 @@ open http://172.21.1.34
 ---
 
 <small>
-Nordkraft Cloud - Bygget i Ry, Danmark 🇩🇰<br>
+Nordkraft IO - Bygget i Ry, Danmark 🇩🇰<br>
 Kører på genbrugt / refurbished Dell og Raspberry Pi hardware.
 </small>

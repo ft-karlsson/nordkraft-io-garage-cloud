@@ -1,6 +1,6 @@
-site_name: Nordkraft Cloud Docs
+site_name: Nordkraft IO Docs
 site_url: https://docs.nordkraft.io
-site_description: Dokumentation for Nordkraft Cloud og Garage Cloud - sikre containere og sandboxes på dansk hardware
+site_description: Dokumentation for Nordkraft IO - sikre containere og sandboxes på dansk hardware. Garage Cloud og Nordkraft Cloud kører på den.
 site_author: Nordkraft Cloud
 
 repo_url: https://github.com/ft-karlsson/nordkraft-io-garage-cloud

@@ -1,46 +1,53 @@
-# Nordkraft Cloud
+# Nordkraft IO
 
-**Secure containers and sandboxes on hardware you control. One binary, one CLI, private by default.**
+**Secure containers and sandboxes. On hardware you can point at.**
 
-> **Mark II.** The platform runs in production at [cloud.nordkraft.io](https://cloud.nordkraft.io) with early-access users. Signup is by invitation; the stack in this repository is what runs there.
+A small, raw and powerful cloud platform: every container in its own micro-VM with its own kernel, private behind your own WireGuard tunnel, published to the world with one command when you say so. Written from scratch in Rust. Open source all the way through.
 
-This repository is the whole stack: the controller and agent (`container-api`), the CLI (`client-cli`), the in-sandbox daemon, the energy meter and the user documentation. It is open source so that you can read how it works, run it on your own machines, and leave whenever you want.
+> **Mark II is out.** The platform runs in production at [cloud.nordkraft.io](https://cloud.nordkraft.io). Early access is by invitation; the stack in this repository is what runs there.
 
-The same stack is offered two ways:
-
-| | **Garage Cloud** | **Nordkraft Cloud** |
-|---|---|---|
-| For | Side projects, experiments, students, home-labbers | Small teams, professional developers, companies |
-| What | Early access on refurbished Dell servers in a rack in a garage in Ry, Denmark. 0 kr/month for now. | A managed, sovereign cloud: fully hosted in Denmark on hardware I own, or the same stack installed and run on your own infrastructure |
-| Where | [garagecloud.dk](https://garagecloud.dk) | [cloud.nordkraft.io](https://cloud.nordkraft.io) |
-
-The vision behind both is at [nordkraft.io](https://nordkraft.io). The manual is at [docs.nordkraft.io](https://docs.nordkraft.io) (Danish).
+Not Kubernetes. Not Proxmox. Something else: fewer features, chosen with care, that do exactly what hosting workloads needs and not one thing more.
 
 ---
 
-## What problem does this solve?
+## Three names, one stack
 
-You have something that deserves proper infrastructure without the overhead: a side project, an internal app, a database, or an AI agent that needs a safe place to run commands. Most container tooling assumes you are either all-in on Kubernetes or fine with `docker compose up` on one machine. Most sandbox products assume you are fine with an API key and someone else's data centre.
+| | What it is |
+|---|---|
+| **Nordkraft IO** | The platform. In daily speech just *Nordkraft*. This repository: controller, agent, CLI, in-sandbox daemon, energy meter and the manual. |
+| **Garage Cloud** | The product you can try today. Nordkraft IO in its purest, rawest form: refurbished Dell servers in a rack in the garage in Ry, Denmark, where the platform was created. Early access, 0 kr/month for now. [cloud.nordkraft.io](https://cloud.nordkraft.io) |
+| **Nordkraft Cloud** | The company behind it, and what businesses and teams buy when Garage Cloud is not enough: Nordkraft IO as a dedicated cloud, hosted and run in Denmark, or installed on your own infrastructure. |
 
-Nordkraft sits in between. Your containers get real IP addresses, WireGuard makes them reachable from anywhere, and the CLI keeps it simple. Nothing is public until you say so. No YAML sprawl, no reverse-proxy maze, no dashboard to babysit.
+The thinking behind all of it is at [nordkraft.io](https://nordkraft.io). The manual is at [docs.nordkraft.io](https://docs.nordkraft.io) (Danish).
 
 ---
 
 ## Seven things it does well
 
-1. **Isolated containers.** Every container runs in its own [Kata Containers](https://katacontainers.io) micro-VM with its own kernel, not just a namespace. One host, several tenants, real separation.
-2. **Private by default, published with one command.** Your WireGuard tunnel is your identity, so there are no passwords or API keys. When you are ready: `nordkraft ingress enable` for HTTPS on a subdomain, `nordkraft domain add` for your own domain with automatic TLS, or `nordkraft expose` for one TCP port (a database, a broker, your own TLS) opened only to the addresses you allow.
-3. **Sandboxes for agents.** `nordkraft shell`, `nordkraft exec` and a lifecycle in the container spec (`auto_stop`, `auto_delete`, labels, `wait`). A daemon inside the micro-VM owns the wire, so stdin, stdout, exit codes and files behave. A [Mastra sandbox provider](examples/mastra-nordkraft) shows an agent running every command on your own hardware. Isolation is in place; the paper trail (a log of what the agent ran) is the next step.
-4. **An MCP server built in.** `nordkraft mcp install` gives Claude Code, Claude Desktop or Cursor the same tools the CLI has, through your own tunnel. The agent can do exactly what you can, only while your tunnel is up.
-5. **Monitoring you can see.** Every node reports once a minute what each container uses and what state it is in. The controller keeps minutes for a week and hours forever, and pushes one message when a node goes silent, a container crash-loops or a disk fills, and one when it is fine again. `nordkraft nodes --mine` shows the actual machine your containers run on.
-6. **Yours, and yours to take with you.** Declarative `.nk` specs with `diff` and `upgrade`, a private image registry (`nordkraft push`), `backup` and `restore` of any volume as a single file, enforced volume quotas, extra WireGuard peers for teammates or CI. All of it AGPL, all of it self-hostable.
-7. **Watts and CO₂ per container.** Every node is metered at the wall. `nordkraft energy` shows each container's share of what the machine actually drew, and its CO₂ from Energinet's live grid intensity.
+### Isolation that is real
+Every container runs in its own [Kata Containers](https://katacontainers.io) micro-VM on KVM, with its own kernel and its own memory. Not a namespace. A machine. You get the security of a real virtual machine with the ease of a container: one deploy, and it runs in a machine of its own. That is why an AI agent can run code here without you having to worry.
+
+### Completely private. Until you want to open something to the world
+Your WireGuard key is your identity, so there are no passwords and no API keys. A container is yours alone until you publish it: `nordkraft ingress enable` for HTTPS on a subdomain, `nordkraft domain add` for your own domain with automatic TLS, or `nordkraft expose` for one TCP port (a database, a broker, your own TLS) open only to the addresses you allow. Build in peace; when it is ready, the road to the world is one command, not an evening of DNS and certificates.
+
+### A sandbox for your agent
+`nordkraft deploy --sandbox`, then `nordkraft shell` and `nordkraft exec`, with a lifecycle in the container spec: `auto_stop` after idle time, `auto_delete` after that, labels, `wait`. A daemon inside the micro-VM owns the wire, so stdin, stdout, exit codes and files behave. The agent gets a disposable machine in seconds that stops and deletes itself when done and costs nothing meanwhile. Only output goes back to the model. A [Mastra sandbox provider](examples/mastra-nordkraft) is included. Isolation is in place; the paper trail (a log of what the agent ran) is the next step.
+
+### Built for MCP and AI
+`nordkraft mcp install` gives Claude Code, Claude Desktop or Cursor the same tools the CLI has, through your own tunnel. No API key to create, lose or rotate. The agent can do exactly what you can, with your rights, and only while your tunnel is up.
+
+### You can see all of it
+Every node reports once a minute what each container uses and what state it is in. The controller keeps minutes for a week and hours forever, and sends one message when a node goes silent, a container crash-loops or a disk fills, and one when it is fine again. `nordkraft nodes --mine` shows the actual machine your containers run on.
+
+### Declarative, snapshots and restore built in
+Every container is a `.nk` file you can read, `diff` and `upgrade` from. `nordkraft backup` turns any volume into one file on your own machine with no downtime (an LVM snapshot where the node has it), and `nordkraft restore` brings it back with one command: into the same container, onto a new machine, or into your own garage. A private image registry (`nordkraft push`) and enforced volume quotas come with it. Your setup can be recreated from two files, and you can take all of it with you the day you want to.
+
+### Every watt. Every gram.
+Every node is metered at the wall. `nordkraft energy` shows each container's share of what the machine actually drew, and its CO₂ from Energinet's live grid intensity for that very minute. An honest number for what your app costs in power and climate, not a yearly average.
 
 ---
 
 ## Quick start
-
-> **Self-hosting:** `sudo bash scripts/install-node.sh --dev` gives you a local API in minutes (no WireGuard, bridge networking); `--mode hybrid|controller|agent` for production nodes. See [`setup/SELF_HOSTING.md`](setup/SELF_HOSTING.md).
 
 ```bash
 # Install the CLI with the invite token from your activation mail
@@ -60,6 +67,20 @@ nordkraft ingress enable my-app --subdomain my-app
 nordkraft mcp install
 ```
 
+> **Self-hosting:** `sudo bash scripts/install-node.sh --dev` gives you a local API in minutes (no WireGuard, bridge networking); `--mode hybrid|controller|agent` for production nodes. See [`setup/SELF_HOSTING.md`](setup/SELF_HOSTING.md).
+
+---
+
+## Nordkraft IO where you want it
+
+The platform runs on your own infrastructure as well as in the garage. Ubuntu 22.04 or 24.04, AMD or ARM, on bare metal or at Hetzner, UpCloud, Scaleway, AWS or Azure. One installer, three node modes:
+
+- **hybrid**: controller and worker on one machine, the single-box default
+- **controller**: API, scheduler, database, no workloads
+- **agent**: workloads only, joins a controller over NATS
+
+For a dedicated installation that I set up and run, hosted in Denmark or on your hardware, write to frederik@nordkraft.io.
+
 ---
 
 ## How it works
@@ -69,8 +90,6 @@ Your laptop  →  WireGuard  →  Controller  →  NATS  →  Agent nodes  →  
 ```
 
 Your WireGuard connection *is* your authentication. When you connect, the controller resolves your source IP to your public key to your account. Every container operation flows through that tunnel; the API has no public surface.
-
-Containers run with VM-level isolation via Kata Containers on top of containerd. Each container gets its own network and its own IP address.
 
 ```
 ┌──────────────────────┐          ┌──────────────────────┐
@@ -92,12 +111,7 @@ Containers run with VM-level isolation via Kata Containers on top of containerd.
     Your laptop / CI / an agent
 ```
 
-Add agent nodes to add capacity. The controller discovers them over NATS and places new containers by the disk each node actually has free.
-
-### Minimum hardware
-
-- Any machine running Ubuntu 22.04 or 24.04, x86_64 or aarch64. A Raspberry Pi 4 is enough for a controller.
-- Old laptops, mini PCs, refurbished office hardware all work as agent nodes.
+Add agent nodes to add capacity. The controller discovers them over NATS and places new containers by the disk each node actually has free. A Raspberry Pi 4 is enough for a controller; old laptops, mini PCs and refurbished office hardware all work as agent nodes.
 
 ---
 
@@ -115,11 +129,11 @@ Add agent nodes to add capacity. The controller discovers them over NATS and pla
 
 ---
 
-## Technology
+## Built with
 
 - **[Rust](https://rust-lang.org)** for the API, the CLI and the in-sandbox daemon
-- **[WireGuard](https://wireguard.com)** for the tunnel and the identity
-- **[Kata Containers](https://katacontainers.io)** on containerd for VM-level isolation
+- **[WireGuard](https://wireguard.com)** for the tunnel and the identity: best-in-class encryption in the kernel
+- **[Kata Containers](https://katacontainers.io)** on containerd and KVM for VM-level isolation
 - **[NATS](https://nats.io)** for controller-to-agent messaging
 - **[PostgreSQL](https://postgresql.org)** for state, telemetry and energy on the controller
 - **pfSense** on a Netgate for HTTPS ingress, custom domains and exposed ports (see [`setup/INGRESS_PFSENSE.md`](setup/INGRESS_PFSENSE.md))
@@ -150,7 +164,7 @@ cargo run --manifest-path container-api/Cargo.toml
 Your WireGuard key is your credential, enforced at the kernel level. No passwords in config files, no API tokens to rotate.
 
 - **Identity:** WireGuard public-key authentication
-- **Isolation:** Kata Containers, each container with its own kernel and memory
+- **Isolation:** Kata Containers on KVM, each container with its own kernel and memory
 - **Network:** per-tenant nftables rules and macvlan; containers are private until you publish them, and an exposed port is open only to the addresses you allow
 - **Storage:** XFS project quotas per volume; encrypted disks on the hosted nodes
 - **API:** reachable only through the tunnel; all queries parameterized (sqlx)
@@ -171,4 +185,10 @@ The infrastructure configuration of the hosted platform is not public.
 
 ---
 
-*Built in Ry, Denmark, on hardware that would otherwise have been scrapped.*
+## Why
+
+It started with a Raspberry Pi, an old Dell OptiPlex and the idea that a cloud does not have to be a black box. The machines are recycled. The setting is, literally, a garage in Ry. And the software is written from scratch in Rust, because I wanted to understand every part of what I run.
+
+That is Nordkraft IO: the platform. Garage Cloud is the platform in its purest and rawest form, running in the garage where it was created. No decoration, no middle layers. Recycled hardware, full transparency, Danish data, and a meter in the socket that tells the truth.
+
+*Frederik Karlsson · Founder, Nordkraft IO | Garage Cloud Ry*
