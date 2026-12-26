@@ -140,7 +140,7 @@ ROOTFS_SIZE="${ROOTFS_SIZE:-4GiB}"
 CNI_VERSION="1.6.2"
 # Kata 4.x ships two tarballs: kata-static-* is the Rust runtime (runtime-rs, default since
 # 4.0); kata-go-static-* is the Go shim (containerd-shim-kata-v2) this installer configures.
-KATA_VERSION="4.4.0"
+KATA_VERSION="4.5.0"
 # gVisor releases are named by date. One archive holds runsc and its helpers.
 GVISOR_VERSION="${GVISOR_VERSION:-20261207}"
 

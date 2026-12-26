@@ -81,9 +81,9 @@ Install:
 ```bash
 sudo apt install -y zstd containerd
 
-# Download and extract Kata 4.4.0 (Go runtime tarball; kata-static-* is runtime-rs since 4.0)
+# Download and extract Kata 4.5.0 (Go runtime tarball; kata-static-* is runtime-rs since 4.0)
 curl -L -o /tmp/kata-static.tar.zst \
-  https://github.com/kata-containers/kata-containers/releases/download/4.4.0/kata-go-static-4.4.0-amd64.tar.zst
+  https://github.com/kata-containers/kata-containers/releases/download/4.5.0/kata-go-static-4.5.0-amd64.tar.zst
 sudo tar -I zstd -xf /tmp/kata-static.tar.zst -C /
 
 # Symlinks
